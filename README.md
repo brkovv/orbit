@@ -8,7 +8,7 @@
   <a href="../../raw/main/docs/orbit-trailer.mp4"><img src="docs/img/btn-film.svg" alt="Трейлер в Full HD" height="46"></a>
 </p>
 
-https://github.com/user-attachments/assets/918cc9a4-fa58-4853-b03d-031dea18dd72
+https://github.com/user-attachments/assets/391d2485-5796-44a4-b3c7-a22baa680c4e
 
 ## Шесть тем
 
@@ -55,19 +55,19 @@ Create + треугольник (View + Y) переводит геймпад н�
   </tr>
   <tr>
     <td valign="top">Steam, RetroAchievements, трофеи PS3 и PS4. Уведомления в семи стилях.</td>
-    <td valign="top">В теме PlayStation 2 игры лежат в чёрных коробках. Их можно крутить стиком.</td>
+    <td valign="top">В теме PlayStation 2 игры лежат в чёрных коробках. Выбранная поворачивается и приоткрывается.</td>
   </tr>
 </table>
 
 ## И ещё
 
-| | |
-| --- | --- |
-| **Библиотека** | Steam, Epic, GOG, EA, Ubisoft, Battle.net, Xbox |
-| **Эмуляторы** | DuckStation, PCSX2, RPCS3, shadPS4, Switch |
-| **Второй экран** | Игра, ближайшие достижения, музыка и нагрузка компьютера |
-| **Меньше лишнего** | Во время игры фоновые программы приостанавливаются |
-| **Нагрузка** | Около 0,1 % одного ядра во время игры. Замер на 28-поточном процессоре, без гайда и второго экрана |
+<table>
+  <tr><td width="24%"><b>Библиотека</b></td><td>Steam, Epic, GOG, EA, Ubisoft, Battle.net, Xbox</td></tr>
+  <tr><td width="24%"><b>Эмуляторы</b></td><td>DuckStation, PCSX2, RPCS3, shadPS4, Switch</td></tr>
+  <tr><td width="24%"><b>Второй экран</b></td><td>Игра, ближайшие достижения, музыка и нагрузка компьютера</td></tr>
+  <tr><td width="24%"><b>Меньше лишнего</b></td><td>Во время игры фоновые программы приостанавливаются</td></tr>
+  <tr><td width="24%"><b>Нагрузка</b></td><td>Около 0,1 % одного ядра во время игры. Замер на 28-поточном процессоре, без гайда и второго экрана</td></tr>
+</table>
 
 ## Запуск
 
