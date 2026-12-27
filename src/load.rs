@@ -322,7 +322,7 @@ fn shell_icon(p: &Path) -> Option<(Vec<u8>, u32, u32)> {
     }
 }
 /// Обрезает прозрачные поля, чтобы все значки выглядели одного размера
-fn trim(px: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+pub fn trim(px: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for y in 0..h {
         for x in 0..w {

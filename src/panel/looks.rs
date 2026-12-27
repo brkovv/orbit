@@ -180,13 +180,14 @@ impl Panel {
         }
         self.slide.v
     }
-    fn hint(&self) -> &'static str {
+    fn hint(&self) -> Vec<(Vec<&'static str>, &'static str)> {
+        let (a, b) = (|s| (vec!["A"], s), |s| (vec!["B"], s));
         match (&self.pop, self.now.is_some()) {
-            (Some(Pop::Guide), _) => "L2 / R2  листать     L1 / R1  ссылки     Квадрат / X  открыть     Треугольник / Y  назад",
-            (Some(Pop::Switch), _) => "Крестик / A  перейти     Треугольник / Y  закрыть программу     Круг / B  назад",
-            (Some(_), _) => "Крестик / A  выбрать     Круг / B  назад",
-            (_, true) => "Крестик / A  выбрать     Квадрат / X  снимок экрана     Круг / B  в игру",
-            _ => "Крестик / A  выбрать     Круг / B  закрыть",
+            (Some(Pop::Guide), _) => vec![(vec!["LT", "RT"], "Листать"), (vec!["LB", "RB"], "Ссылки"), (vec!["X"], "Открыть"), (vec!["Y"], "Назад")],
+            (Some(Pop::Switch), _) => vec![a("Перейти"), (vec!["Y"], "Закрыть программу"), b("Назад")],
+            (Some(_), _) => vec![a("Выбрать"), b("Назад")],
+            (_, true) => vec![a("Выбрать"), (vec!["X"], "Снимок экрана"), b("В игру")],
+            _ => vec![a("Выбрать"), b("Закрыть")],
         }
     }
     // ---------- Xbox 360: панель с язычками разделов по бокам ----------
@@ -222,7 +223,7 @@ impl Panel {
         let s = r(l.x + l.w + 8., l.y, b.w - 48. - l.w - 8., l.h);
         g.grad(l, 0., (0., l.y), (0., l.y + l.h), &[(0., WHITE), (1., C(0xdfe5e6, 1.))]);
         g.grad(s, 0., (0., s.y), (0., s.y + s.h), &[(0., C(0xb4babb, 1.)), (1., C(0x7e8586, 1.))]);
-        g.text(self.hint(), b.x + 32., b.y + b.h - 28., 17., 450, WHITE.a(0.7), b.w - 64., Al::L);
+        caps::line(g, caps::now(), &self.hint(), (b.x + 32., b.y + b.h - 29.), Al::L, 0.86, WHITE.a(0.8), false);
         let k = ease((self.t - self.turned) / 0.22);
         let step = 74.;
         let line = |g: &mut G, c: R, on: bool| {
@@ -356,7 +357,7 @@ impl Panel {
             battery(g, x, b.cy(), p);
         }
         g.text(&self.title(), b.x + 24., b.cy(), 20., 450, WHITE.a(0.85), 300., Al::L);
-        g.text(self.hint(), 96., H - 42., 17., 450, WHITE.a(0.55), 1100., Al::L);
+        caps::line(g, caps::now(), &self.hint(), (96., H - 42.), Al::L, 0.86, WHITE.a(0.7), false);
         if self.pop.is_some() {
             // список выезжает справа, как меню параметров
             let v = self.popped.v.clamp(0., 1.);
@@ -462,7 +463,7 @@ impl Panel {
                 ps2::say(g, &s, cx, 920., 25., ps2::PALE, Al::M);
             }
         }
-        g.text(self.hint(), 110., H - 42., 18., 450, WHITE.a(0.6), 1300., Al::L);
+        caps::line(g, caps::now(), &self.hint(), (110., H - 42.), Al::L, 0.9, WHITE.a(0.75), false);
         g.pop()
     }
 }

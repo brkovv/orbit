@@ -1,5 +1,5 @@
 //! Экранная клавиатура поверх любых программ, как на консоли. Набранное нигде не сохраняется.
-use crate::{gfx::*, pad};
+use crate::{caps, gfx::*, pad};
 use std::cell::RefCell;
 use windows::{
     core::*,
@@ -279,6 +279,10 @@ impl Board {
         }
         Ok(true)
     }
+    /// Перерисовать при следующем кадре
+    pub fn touch(&mut self) {
+        self.dirty = true
+    }
     /// Конечное положение без движения, для снимков экрана
     pub fn still(&mut self) {
         let b = self.rect(self.x, self.y);
@@ -323,8 +327,17 @@ impl Board {
         }
         let v = &self.ring;
         g.stroke(r(v[0].v, v[1].v, v[2].v, v[3].v).grow(6.), 19., 3.5, WHITE.a(0.96));
-        let hint = "Квадрат / X  стереть      Треугольник / Y  пробел      L1 R1  курсор      L2  заглавные      R2  знаки      L3  язык      R3  вверх или вниз      Круг / B  закрыть";
-        g.text(hint, W / 2., 456., 18., 500, WHITE.a(0.55), 1800., Al::M);
+        let hints = [
+            (vec!["X"], "Стереть"),
+            (vec!["Y"], "Пробел"),
+            (vec!["LB", "RB"], "Курсор"),
+            (vec!["LT"], "Заглавные"),
+            (vec!["RT"], "Знаки"),
+            (vec!["LS"], "Язык"),
+            (vec!["RS"], if self.top { "Вниз" } else { "Вверх" }),
+            (vec!["B"], "Закрыть"),
+        ];
+        caps::line(g, caps::now(), &hints, (W / 2., 460.), Al::M, 0.86, WHITE.a(0.75), false);
         g.pop()
     }
 }

@@ -1,5 +1,5 @@
 //! Интерфейс Orbit: состояние, навигация и отрисовка.
-use crate::{advice, boot, catalog::*, clip::{self, Clip}, gfx::*, intro, load::*, output::Outputs, services, shot, skin, stats, steam::*, system::*, toast::*};
+use crate::{advice, boot, caps::{self, KEYS, PADS}, catalog::*, clip::{self, Clip}, gfx::*, intro, load::*, output::Outputs, services, shot, skin, stats, steam::*, system::*, toast::*};
 pub mod case;
 pub mod metro;
 pub mod ps2;
@@ -343,12 +343,9 @@ pub const THEMES: [&str; 2] = ["Тёмная", "Светлая"];
 pub const CUPS: [&str; 5] = ["Бронза", "Серебро", "Золото", "Платина", "Не получено"];
 const COLS: usize = 5;
 const STATS: [&str; 5] = ["Игры", "Самые редкие", "Почти получено", "Неделя", "Год"];
-/// Папки со значками: «Значки» рядом с программой
-const PADS: [&str; 4] = ["Рисует Orbit", "Сплошные", "Контурные", "С ободком"];
-const KEYS: [&str; 5] = ["Рисует Orbit", "Jumbo светлые", "Jumbo тёмные", "Classic светлые", "Classic тёмные"];
 pub const LAYOUTS: [&str; 6] = ["Карточки", "Консоль", "PlayStation 5", "PlayStation 3", "Xbox 360", "PlayStation 2"];
 const TABS: [&str; 3] = ["Игры", "Программы", "Избранное"];
-const EN: &str = "1234567890qwertyuiopasdfghjkl-zxcvbnm.,_'&!?+:/@#() ";
+const EN: &str = "1234567890qwertyuiopasdfghjkl-zxcvbnm.,_'&!?+:/#() ";
 const RU: &str = "1234567890йцукенгшщзхъфывапролджэячсмитьбюё.,-!?:& ";
 
 /// Место, на которое можно нажать, и форма подсветки под курсором (радиус 0 — не подсвечивать)
@@ -508,7 +505,6 @@ pub struct Ui {
     sum: Option<Rc<stats::Sum>>,
     sum_rx: Option<std::sync::mpsc::Receiver<stats::Sum>>,
     stab: usize,
-    icons: PathBuf,
 }
 /// Номер дня по местному времени
 pub fn day(t: i64) -> i64 {
@@ -771,7 +767,6 @@ impl Ui {
             sum: None,
             sum_rx: None,
             stab: 0,
-            icons: std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("Значки"))).unwrap_or_default(),
         };
         u.p.pads = u.p.pads.min(PADS.len() - 1);
         u.p.keys = u.p.keys.min(KEYS.len() - 1);
@@ -936,6 +931,7 @@ impl Ui {
     /// Освобождает картинки (перед игрой и после смены библиотеки)
     pub fn drop_pics(&mut self) {
         self.pics.clear();
+        caps::clear();
         self.load.clear();
         self.walls.clear();
         self.clip = None;
@@ -1667,7 +1663,7 @@ impl Ui {
                 row('\u{E768}', "Показать заставку", "", Nav, Act::Intro),
             ],
             Sheet::Keys => {
-                let has = |d: &str| self.icons.join(d).is_dir();
+                let has = |d: &str| caps::home().join(d).is_dir();
                 let mut v = vec![row('\u{E7FC}', "Геймпад", "Какие кнопки показывать в подсказках", val(["Авто", "DualSense", "Xbox"][p.controller.min(2)]), Act::Pref("controller"))];
                 if has("PS5") || has("Xbox") {
                     v.push(row('\u{E790}', "Значки геймпада", "Zacksly: PS5 и Xbox Series, CC BY 3.0", val(PADS[p.pads]), Act::Pref("pads")))
@@ -5790,159 +5786,17 @@ impl Ui {
     }
 
     // ---------- подсказки ----------
-    /// Значок из набора: нет файла — None, ещё не загружен — пустое место
-    fn icon(&mut self, path: PathBuf) -> Option<Option<Tex>> {
-        let k = format!("k{}", path.display());
-        if !self.pics.contains_key(&k) && !path.is_file() {
-            return None;
-        }
-        Some(self.pic(&k, || Src::Cup(path)).map(|t| t.0))
-    }
-    fn key(&mut self, g: &mut G, k: &str, x: f32, y: f32) -> f32 {
-        let p = self.pal();
+    /// Чем управляют и какие значки выбраны
+    pub fn caps(&self) -> caps::Look {
         let ps = match self.p.controller {
             1 => true,
             2 => false,
             _ => self.ps,
         };
-        let pad = self.pad || self.p.controller != 0;
-        if pad && self.p.pads > 0 {
-            let name = match (ps, k) {
-                (true, "A") => "Cross",
-                (true, "B") => "Circle",
-                (true, "X") => "Square",
-                (true, "Y") => "Triangle",
-                (true, "LB") => "L1",
-                (true, "RB") => "R1",
-                (true, "LT") => "L2",
-                (true, "RT") => "R2",
-                (_, "LT") => "Left Trigger",
-                (_, "RT") => "Right Trigger",
-                (true, "menu") => "Options",
-                (true, "view") => "Create",
-                (_, "LB") => "Left Bumper",
-                (_, "RB") => "Right Bumper",
-                (_, "menu") => "Menu",
-                (_, "view") => "View",
-                (_, k) => k,
-            };
-            let d = self.icons.join(if ps { "PS5" } else { "Xbox" }).join(PADS[self.p.pads]).join(if p.light { "Чёрные" } else { "Белые" });
-            match self.icon(d.join(format!("{name}.png"))) {
-                Some(Some(t)) => {
-                    let s = unsafe { t.b.GetSize() };
-                    let q = 0.47f32.min(44. / s.height);
-                    g.contain(&t.b, r(x, y - s.height * q / 2., s.width * q, s.height * q), true, 1.);
-                    return s.width * q;
-                }
-                Some(None) => return 38.,
-                None => {}
-            }
-        }
-        if !pad && self.p.keys > 0 {
-            let names: &[&str] = match k {
-                "A" => &["EMPTY2"],
-                "B" => &["EMPTY1"],
-                "X" => &["D"],
-                "Y" => &["F"],
-                "LB" => &["TAB"],
-                "view" => &["V"],
-                "menu" => &["CTRL", "F"],
-                "LT" => &["Q"],
-                "RT" => &["E"],
-                _ => return -8.,
-            };
-            let d = self.icons.join("SimpleKeys").join(KEYS[self.p.keys]);
-            let mut w = 0.;
-            let mut found = true;
-            for n in names {
-                match self.icon(d.join(format!("{n}.png"))) {
-                    Some(Some(t)) => {
-                        let (b, q) = g.sprite(&t.b, x + w, y, 38.);
-                        // Esc в наборе нет, а Enter двухэтажный: рисуем их на пустых клавишах такими же пикселями
-                        let art: &[&str] = match *n {
-                            "EMPTY1" => &["###.###.###", "#...#...#..", "###.###.#..", "#.....#.#..", "###.###.###"],
-                            "EMPTY2" => &["..#......#", ".##......#", "##########", ".##.......", "..#......."],
-                            _ => &[],
-                        };
-                        let c = C([0, 0x646365, 0xb8b5b9, 0x45444f, 0xf2f0e5][self.p.keys], 1.);
-                        let left = ((b.w / q - art.first().map_or(0, |s| s.len()) as f32) / 2.).floor();
-                        for (row, s) in art.iter().enumerate() {
-                            for (col, _) in s.bytes().enumerate().filter(|x| x.1 == b'#') {
-                                g.rect(r(b.x + (left + col as f32) * q, b.y + (4 + row) as f32 * q, q, q), 0., c)
-                            }
-                        }
-                        w += b.w + 5.
-                    }
-                    Some(None) => w += 40.,
-                    None => found = false,
-                }
-            }
-            if found {
-                return w - 5.;
-            }
-        }
-        let plate = |g: &mut G, b: R, q: f32| {
-            g.rect(b, q, if p.light { C(0x232b39, 0.94) } else { C(0xffffff, 0.13) });
-            g.stroke(b.grow(-0.75), q, 1.5, WHITE.a(0.28))
-        };
-        if pad && ["A", "B", "X", "Y"].contains(&k) {
-            plate(g, r(x, y - 19., 38., 38.), 19.);
-            let (cx, q) = (x + 19., 8.);
-            if !ps {
-                let c = match k {
-                    "A" => 0x8fe06a,
-                    "B" => 0xff7067,
-                    "X" => 0x62b6ff,
-                    _ => 0xffd45e,
-                };
-                g.text(k, cx, y, 21., 700, C(c, 1.), 40., Al::M);
-            } else {
-                match k {
-                    "A" => {
-                        let c = C(0x8fc6ff, 1.);
-                        g.line(&[(cx - q, y - q), (cx + q, y + q)], 2.8, c);
-                        g.line(&[(cx + q, y - q), (cx - q, y + q)], 2.8, c)
-                    }
-                    "B" => g.arc(cx, y, 8.5, 2.8, 0., 1., C(0xff8a92, 1.)),
-                    "X" => g.stroke(r(cx - 7.5, y - 7.5, 15., 15.), 1.5, 2.8, C(0xf0a6e2, 1.)),
-                    _ => g.line(
-                        &[(cx, y - 9.), (cx + 9.5, y + 7.), (cx - 9.5, y + 7.), (cx, y - 9.)],
-                        2.8,
-                        C(0x70e3cd, 1.),
-                    ),
-                }
-            }
-            return 38.;
-        }
-        let s = match (pad, ps, k) {
-            (true, true, "LB") => "L1",
-            (true, true, "RB") => "R1",
-            (true, true, "LT") => "L2",
-            (true, true, "RT") => "R2",
-            (true, true, "menu") => "Options",
-            (true, true, "view") => "Create",
-            (true, false, "menu") => "Menu",
-            (true, false, "view") => "View",
-            (true, _, k) => k,
-            (_, _, "A") => "Enter",
-            (_, _, "B") => "Esc",
-            (_, _, "X") => "D",
-            (_, _, "Y") => "F",
-            (_, _, "LB") => "Tab",
-            (_, _, "RB") => "",
-            (_, _, "view") => "V",
-            (_, _, "menu") => "Ctrl+F",
-            (_, _, "LT") => "Q",
-            (_, _, "RT") => "E",
-            (_, _, k) => k,
-        };
-        if s.is_empty() {
-            return -8.;
-        }
-        let w = (g.width(s, 17., 650) + 24.).max(38.);
-        plate(g, r(x, y - 18., w, 36.), 11.);
-        g.text(s, x + w / 2., y, 17., 650, WHITE, 120., Al::M);
-        w
+        caps::Look { pads: self.p.pads, keys: self.p.keys, ps, pad: self.pad || self.p.controller != 0 }
+    }
+    fn key(&mut self, g: &mut G, k: &str, x: f32, y: f32) -> f32 {
+        caps::key(g, self.caps(), k, x, y, self.pal().light)
     }
     fn footer(&mut self, g: &mut G, a: f32) {
         let p = self.pal();
@@ -5979,42 +5833,9 @@ impl Ui {
             ],
         };
         g.push(1., 0., 0., 0., 0., a);
-        self.keys_line(g, &hints, y, p.fg.a(0.88));
+        caps::line(g, self.caps(), &hints, (W / 2., y), Al::M, 1., p.fg.a(0.88), p.light);
         g.pop()
     }
-    /// Подсказки кнопок посередине строки y
-    fn keys_line(&mut self, g: &mut G, hints: &[(Vec<&str>, &str)], y: f32, c: C) {
-        let mut total = -44.;
-        let mut ws = vec![];
-        for (ks, s) in hints {
-            // ширина считается за пределами экрана, рисуется ниже
-            let mut w = 0.;
-            for k in ks {
-                w += self.key(g, k, 9000., y) + 8.
-            }
-            let t = g.width(s, 20., 500);
-            ws.push(w + 4. + t);
-            total += w + 4. + t + 44.
-        }
-        let mut x = W / 2. - total / 2.;
-        for ((ks, s), w) in hints.iter().zip(ws) {
-            let mut q = x;
-            for k in ks {
-                q += self.key(g, k, q, y) + 8.
-            }
-            g.text(s, q + 4., y, 20., 500, c, 400., Al::L);
-            x += w + 44.
-        }
-    }
-    /// Те же подсказки на втором экране: всегда белые и для геймпада
-    pub fn keys_guide(&mut self, g: &mut G, hints: &[(Vec<&str>, &str)], y: f32) {
-        // наборы значков во время игры выгружены, рисуем свои
-        let keep = (self.p.pads, self.p.light, self.pad);
-        (self.p.pads, self.p.light, self.pad) = (0, false, true);
-        self.keys_line(g, hints, y, WHITE.a(0.85));
-        (self.p.pads, self.p.light, self.pad) = keep
-    }
-
     // ---------- сцены для проверки ----------
     pub fn scene(&mut self, name: &str) {
         self.stack.clear();
@@ -6305,6 +6126,14 @@ impl Ui {
                 self.open(Sheet::Search);
                 self.query = "mi".into()
             }
+            // search-5-en: поиск в виде PlayStation 2 с английскими буквами
+            n if n.starts_with("search-") => {
+                self.p.layout = n.bytes().find(u8::is_ascii_digit).map_or(0, |c| (c - b'0') as usize);
+                self.cross_sync();
+                self.open(Sheet::Search);
+                self.ru = !n.ends_with("en");
+                self.query = "mi".into()
+            }
             "library" => {
                 self.filter_tab(1);
                 self.open(Sheet::Library)
@@ -6375,6 +6204,14 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// «Пробел» стоит в начале последнего ряда: справа от него «EN» или «РУ» и «Стереть»
+    #[test]
+    fn letters_leave_room_for_the_last_row() {
+        for s in [EN, RU] {
+            assert_eq!(s.chars().count(), 51);
+            assert_eq!(s.chars().position(|c| c == ' '), Some(50));
+        }
+    }
     /// При листании правые карточки едут только в одну сторону, без рывка в конце
     #[test]
     fn rail_moves_without_jerks() {

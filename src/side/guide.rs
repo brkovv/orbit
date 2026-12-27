@@ -1,6 +1,7 @@
 //! Оформление гайдов на втором экране: полоска, стартовая страница и рамка вокруг сайта
 //! в стиле выбранного вида. Рисует главное окно, сам сайт показывает web.rs.
 use super::*;
+use crate::caps;
 use crate::web::{self, View, PAGES};
 
 /// Что нажали на оформлении
@@ -68,7 +69,7 @@ impl Guide {
         if look == 3 || look == 5 { 1 } else { 4 }
     }
     /// hit — кнопки геймпада, если он сейчас управляет вторым экраном
-    pub fn tick(&mut self, g: &mut G, d: &Data, pad: Option<u16>, hints: &mut dyn FnMut(&mut G, &[(Vec<&str>, &str)], f32)) -> Vec<Btn> {
+    pub fn tick(&mut self, g: &mut G, d: &Data, pad: Option<u16>) -> Vec<Btn> {
         let Some(v) = web::view() else {
             if self.surf.is_some() {
                 *self = Self::default()
@@ -117,7 +118,7 @@ impl Guide {
             }
         }
         dirty |= self.feed(g);
-        let now = format!("{} {} {} {} {} {} {} {:?} {}", v.home, v.cur, v.title, v.loading, v.id, d.look, pad.is_some(), d.wave, ui::clock());
+        let now = format!("{} {} {} {} {} {} {} {:?} {} {:?}", v.home, v.cur, v.title, v.loading, v.id, d.look, pad.is_some(), d.wave, ui::clock(), caps::now());
         if now != self.seen {
             if v.home != self.seen.starts_with("true") {
                 self.home_at = Some(Instant::now())
@@ -139,7 +140,7 @@ impl Guide {
         let dt = self.drawn.map_or(0.016, |t| t.elapsed().as_secs_f32()).min(0.05);
         self.drawn = Some(Instant::now());
         g.begin_on(&s, Some(BLACK));
-        self.paint(g, &v, d, pad.is_some(), dt, hints);
+        self.paint(g, &v, d, pad.is_some(), dt);
         // окно закрыли посреди кадра — не беда, в следующий раз его уже не будет
         if g.end().is_ok() && g.present(&s).is_ok() {
             web::dressed();
@@ -168,7 +169,7 @@ impl Guide {
         self.load.get_or_insert_with(Loader::new).ask(&key, src);
         None
     }
-    pub fn paint(&mut self, g: &mut G, v: &View, d: &Data, pad: bool, dt: f32, hints: &mut dyn FnMut(&mut G, &[(Vec<&str>, &str)], f32)) {
+    pub fn paint(&mut self, g: &mut G, v: &View, d: &Data, pad: bool, dt: f32) {
         let t = self.born.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
         let hue = if self.hue == 0 { 0x3f6fb5 } else { self.hue };
         // рядом с сайтом фон стоит на месте
@@ -229,6 +230,9 @@ impl Guide {
             }
         }
         let y = f.y + f.h - 38.;
+        let hints = |g: &mut G, v: &caps::Hints, y: f32| {
+            caps::line(g, caps::now(), v, (W / 2., y), Al::M, 1., WHITE.a(0.85), false);
+        };
         if !pad {
             hints(g, &[(vec!["view", "Y"], "Управлять с джойстика")], y)
         } else if v.home {

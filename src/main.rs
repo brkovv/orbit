@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod audio;
 mod boot;
+mod caps;
 mod catalog;
 mod clip;
 mod disk;
@@ -360,6 +361,14 @@ unsafe fn run() -> Any<()> {
         let s = pad::poll();
         let k = s.nav();
         let mut hit = k & !prev;
+        if hit != 0 {
+            ui.ps = s.ps
+        }
+        // значки одни и те же в меню, на втором экране, в меню поверх игры и на клавиатуре
+        if caps::set(ui.caps()) {
+            board.touch();
+            panel.touch()
+        }
         // View + Menu / Create + Options: вернуться в Orbit из любого места
         let combo = k & 48 == 48;
         let test = TEST.swap(0, Ordering::Relaxed);
@@ -439,7 +448,7 @@ unsafe fn run() -> Any<()> {
         if web::open() {
             let d = side::Data { look: web::look(), wave: (ui.tone().0, ui.p.wave == 0), ..Default::default() };
             let keys = pilot.on.then_some(if board.open { 0 } else { hit });
-            for b in guide_look.tick(&mut g, &d, keys, &mut |g, v, y| ui.keys_guide(g, v, y)) {
+            for b in guide_look.tick(&mut g, &d, keys) {
                 use side::guide::Btn;
                 sound.play(1, ui.p.volume);
                 match b {
@@ -458,7 +467,7 @@ unsafe fn run() -> Any<()> {
                 hit = 0
             }
         } else {
-            guide_look.tick(&mut g, &Default::default(), None, &mut |_, _, _| {});
+            guide_look.tick(&mut g, &Default::default(), None);
         }
         // пока геймпад у гайда, меню Orbit его не слышит
         let front = front && !pilot.on;
@@ -1130,10 +1139,7 @@ unsafe fn run() -> Any<()> {
             }
         }
         if hit != 0 {
-            if !ui.pad || ui.ps != s.ps {
-                ui.pad = true;
-                ui.ps = s.ps
-            }
+            ui.pad = true;
             hide_cursor();
             let spot = ui.spot();
             ui.stir();
@@ -1627,7 +1633,7 @@ unsafe fn preview(out: &Path) -> Any<()> {
     let only = std::env::args().nth(3);
     let all = [
         "home", "panel", "apps", "dock", "console", "light", "light-system", "game", "game-list", "shots", "quick", "system", "startup",
-        "background", "shell", "strict", "strict-ask", "search", "library", "flight", "ps-home", "ps-play", "ps-cards", "ps-center", "ps-apps", "ps-end",
+        "background", "shell", "strict", "strict-ask", "search", "search-en", "search-1-en", "search-2-en", "search-3-en", "search-4-en", "search-5-en", "search-5", "library", "flight", "ps-home", "ps-play", "ps-cards", "ps-center", "ps-apps", "ps-end",
         "ps-game", "ps-system", "ps-strict", "ps-quick", "ps-ask", "ps-library", "running", "task", "ps-run",
         "look", "cups-sheet", "backdrop", "gallery", "own-console", "own-ps-home",
         "left", "keys", "keys-kb", "keys-xbox", "output", "keep", "profile", "game-apps", "stats", "stats-rare", "stats-near", "stats-week", "ps-stats", "ps-output",
@@ -1684,6 +1690,7 @@ unsafe fn preview(out: &Path) -> Any<()> {
         let (px, w, h) = g.read(&bmp)?;
         load::save_png(&out.join(format!("{}.png", full.replace(['~', ':'], "_"))), &px, w, h)?;
     }
+    caps::set(ui.caps());
     // панель поверх игры
     let mut views: Vec<(String, usize, Vec<u16>)> = [("over", vec![]), ("over-icons", vec![2u16, 8, 8]), ("over-switch", vec![2, 8, pad::A]), ("over-sound", vec![2, 8, 8, pad::A]), ("over-end", vec![pad::Y, 2]), ("over-pad", vec![2, 8, 8, 8, pad::A]), ("over-stats", vec![2, 8, 8, 8, 8, pad::A]), ("over-music", vec![2, 8, 8, 8, 8, 8, pad::A])].into_iter().map(|(n, k)| (n.to_string(), 2, k)).collect();
     // over-4-sound: то же меню в стиле Xbox 360
@@ -1788,7 +1795,7 @@ unsafe fn preview(out: &Path) -> Any<()> {
         for _ in 0..50 {
             p.feed(&g);
             g.begin(&bmp, w as f32, h as f32, Some(gfx::BLACK));
-            p.paint(&mut g, &v, &d, true, 0.016, &mut |g, v, y| ui.keys_guide(g, v, y));
+            p.paint(&mut g, &v, &d, true, 0.016);
             g.end()?;
             std::thread::sleep(Duration::from_millis(12))
         }

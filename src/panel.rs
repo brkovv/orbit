@@ -1,5 +1,5 @@
 //! Панель поверх игры, как центр управления PlayStation 5: карточки и ряд круглых кнопок снизу.
-use crate::{catalog::*, gfx::*, load::*, pad, steam::*, system::*, toast::{cup, cup_left}};
+use crate::{caps, catalog::*, gfx::*, load::*, pad, steam::*, system::*, toast::{cup, cup_left}};
 mod looks;
 use std::{
     cell::RefCell,
@@ -501,6 +501,10 @@ impl Panel {
     }
     fn game(&self, filter: usize) -> Do {
         self.entry(self.now).map_or(Do::None, |e| Do::Game(e.minutes as usize, filter))
+    }
+    /// Перерисовать при следующем кадре
+    pub fn touch(&mut self) {
+        self.live = true
     }
     /// Кнопки геймпада в обозначениях XInput
     pub fn button(&mut self, hit: u16) -> Vec<Do> {
@@ -1054,11 +1058,12 @@ impl Panel {
             x -= battery(g, x, y + s / 2., p) + 30.;
         }
         let _ = x;
-        g.text(match (self.pop.is_some(), self.now.is_some()) {
-            (true, _) => "Круг / B  ·  Назад",
-            (_, true) => "Квадрат / X  ·  Снимок экрана",
-            _ => "Круг / B  ·  Закрыть панель",
-        }, 96., y + s / 2., 17., 450, WHITE.a(0.45), 380., Al::L);
+        let hint = match (self.pop.is_some(), self.now.is_some()) {
+            (true, _) => (vec!["B"], "Назад"),
+            (_, true) => (vec!["X"], "Снимок экрана"),
+            _ => (vec!["B"], "Закрыть панель"),
+        };
+        caps::line(g, caps::now(), &[hint], (96., y + s / 2.), Al::L, 0.86, WHITE.a(0.6), false);
     }
     fn paint_pop(&mut self, g: &mut G, a: f32) {
         let rows = self.rows();
@@ -1102,8 +1107,12 @@ impl Panel {
         }
         g.unclip();
         if hint {
-            let s = if self.pop == Some(Pop::Guide) { "L2 / R2 — листать   L1 / R1 — ссылки   Квадрат / X — открыть   Y — назад" } else { "Крестик / A — перейти     Треугольник / Y — закрыть программу" };
-            g.text(s, b.x + 28., b.y + b.h - 26., 16., 450, WHITE.a(0.5), w - 56., Al::L);
+            let v = if self.pop == Some(Pop::Guide) {
+                vec![(vec!["LT", "RT"], "Листать"), (vec!["LB", "RB"], "Ссылки"), (vec!["X"], "Открыть"), (vec!["Y"], "Назад")]
+            } else {
+                vec![(vec!["A"], "Перейти"), (vec!["Y"], "Закрыть программу")]
+            };
+            caps::line(g, caps::now(), &v, (b.x + 28., b.y + b.h - 27.), Al::L, 0.72, WHITE.a(0.7), false);
         }
         g.pop()
     }
