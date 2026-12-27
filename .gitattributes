@@ -1,0 +1,9 @@
+* text=auto
+*.sh text eol=lf
+*.txt text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.dll binary
+*.bin binary
+*.o binary
+*.ico binary
