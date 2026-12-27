@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" role="img" aria-label="Orbit. Ваш компьютер. Теперь консоль.">
+  <defs>
+    <radialGradient id="bg" cx=".5" cy=".36" r=".62"><stop offset="0" stop-color="#17305f"/><stop offset=".55" stop-color="#0a1226"/><stop offset="1" stop-color="#04060c"/></radialGradient>
+    <radialGradient id="pl" cx=".34" cy=".28" r=".85"><stop offset="0" stop-color="#a9ccff"/><stop offset=".4" stop-color="#4f8dfb"/><stop offset="1" stop-color="#1c3fae"/></radialGradient>
+    <radialGradient id="hl"><stop offset="0" stop-color="#fff"/><stop offset=".3" stop-color="#8fc0ff" stop-opacity=".7"/><stop offset="1" stop-color="#4f8dfb" stop-opacity="0"/></radialGradient>
+    <clipPath id="c"><rect width="1280" height="440" rx="28"/></clipPath>
+    <clipPath id="front"><rect x="-140" y="0" width="280" height="60"/></clipPath>
+    <path id="way" d="M-112 0A112 34 0 0 0 112 0A112 34 0 0 0-112 0Z"/>
+  </defs>
+  <g clip-path="url(#c)">
+    <rect width="1280" height="440" fill="url(#bg)"/>
+    <g fill="#cfe0ff">
+      <circle cx="120" cy="90" r="1.6" opacity=".5"/><circle cx="238" cy="300" r="1.2" opacity=".4"/><circle cx="330" cy="140" r="1.8" opacity=".6"><animate attributeName="opacity" values=".6;.15;.6" dur="5s" repeatCount="indefinite"/></circle>
+      <circle cx="418" cy="60" r="1.1" opacity=".5"/><circle cx="66" cy="372" r="1.5" opacity=".35"/><circle cx="880" cy="84" r="1.4" opacity=".5"/><circle cx="968" cy="212" r="1.8" opacity=".55"><animate attributeName="opacity" values=".55;.1;.55" dur="6.5s" repeatCount="indefinite"/></circle>
+      <circle cx="1100" cy="118" r="1.3" opacity=".45"/><circle cx="1190" cy="286" r="1.7" opacity=".5"/><circle cx="1046" cy="362" r="1.1" opacity=".4"/><circle cx="502" cy="380" r="1.2" opacity=".3"/>
+    </g>
+    <g transform="translate(640 142) rotate(-20)">
+      <use href="#way" fill="none" stroke="#fff" stroke-width="5" opacity=".45"/>
+      <circle r="58" fill="url(#pl)"/>
+      <g clip-path="url(#front)"><use href="#way" fill="none" stroke="#fff" stroke-width="5"/></g>
+      <g><circle r="22" fill="url(#hl)"/><circle r="6" fill="#fff"/><animateMotion dur="9s" repeatCount="indefinite" path="M-112 0A112 34 0 0 0 112 0"  keyPoints="0;1;0" keyTimes="0;.5;1" calcMode="spline" keySplines=".45 0 .55 1;.45 0 .55 1"/></g>
+    </g>
+    <g font-family="'Segoe UI Variable Display','Segoe UI',-apple-system,'SF Pro Display',Roboto,sans-serif" text-anchor="middle" fill="#fff">
+      <text x="640" y="316" font-size="84" font-weight="700" letter-spacing="-1">Orbit</text>
+      <text x="640" y="370" font-size="28" fill="#a9b8d6">Ваш компьютер. Теперь консоль.</text>
+    </g>
+  </g>
+</svg>
