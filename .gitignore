@@ -2,3 +2,7 @@
 /Orbit/
 /.rust
 *.log
+/remote/*
+!/remote/app/
+/remote/app/target/
+/remote/app/shots/

@@ -256,7 +256,12 @@ impl G {
                     break;
                 }
             }
-            let d3d: ID3D11Device = d3d.ok_or(Error::from(E_FAIL))?;
+            Self::on(d3d.ok_or(Error::from(E_FAIL))?)
+        }
+    }
+    /// Рисовать на уже созданном устройстве
+    pub fn on(d3d: ID3D11Device) -> Result<Self> {
+        unsafe {
             let dxgi: IDXGIDevice1 = d3d.cast()?;
             let _ = dxgi.SetMaximumFrameLatency(1);
             let fact: ID2D1Factory1 =
@@ -420,6 +425,12 @@ impl G {
         }
     }
     pub fn begin(&mut self, target: &ID2D1Bitmap1, w: f32, h: f32, clear: Option<C>) {
+        self.begin_over(target, w, h);
+        let c = clear.map(|c| c.f(1.)).unwrap_or_default();
+        unsafe { self.dc.Clear(Some(&c)) }
+    }
+    /// То же, но уже нарисованное остаётся
+    pub fn begin_over(&mut self, target: &ID2D1Bitmap1, w: f32, h: f32) {
         unsafe {
             self.dc.SetTarget(target);
             self.dc.BeginDraw();
@@ -428,8 +439,6 @@ impl G {
             self.tf = vec![m];
             self.alpha = vec![1.];
             self.dc.SetTransform(&m);
-            let c = clear.map(|c| c.f(1.)).unwrap_or_default();
-            self.dc.Clear(Some(&c));
         }
         if self.texts.len() > 900 {
             self.texts.clear()

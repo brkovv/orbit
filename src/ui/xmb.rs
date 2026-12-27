@@ -1,5 +1,6 @@
 //! Вид PlayStation 3: крест из разделов и пунктов поверх волны.
 use super::*;
+pub use crate::backs::{ribbons, wave, wave_back};
 
 /// Столбец выбранного раздела и строка выбранного пункта
 const X: f32 = 566.;
@@ -62,56 +63,6 @@ fn row_y(d: f32) -> f32 {
         mix(IY, 122., -d)
     } else {
         122. + (d + 1.) * 88.
-    }
-}
-/// Волна из полупрозрачных лент и искр
-pub fn wave(g: &mut G, t: f32, c: C, deep: bool) {
-    wave_back(g, c, deep);
-    ribbons(g, t, c)
-}
-/// Неподвижная часть: переход цвета под лентами
-fn wave_back(g: &mut G, c: C, deep: bool) {
-    let f = g.full();
-    let (hi, lo) = (c.mix(WHITE, 0.22), c.mix(BLACK, 0.62));
-    g.grad(f, 0., (f.x + f.w * 0.62, f.y), (f.x + f.w * 0.3, f.y + f.h), &[(0., hi), (0.36, c.mix(BLACK, 0.1)), (0.72, lo.mix(C(0x101a66, 1.), if deep { 0.6 } else { 0. })), (1., lo)]);
-    g.radial(f, f.x + f.w * 0.72, f.y - 60., 900., &[(0., hi.mix(WHITE, 0.25).a(0.45)), (1., hi.a(0.))]);
-}
-fn ribbons(g: &mut G, t: f32, c: C) {
-    let f = g.full();
-    let t = t * 0.55;
-    let n = 44;
-    let y = |k: f32, u: f32| {
-        // k — номер ленты от 0 до 1, u — место по ширине
-        let mid = f.y + f.h * 0.44;
-        let slow = (u * 4.1 + t * 0.55 + k * 0.5).sin() * 62.;
-        let long = (u * 2.2 - t * 0.31 + 1.3).sin() * 70.;
-        // ленты расходятся и сходятся вдоль волны
-        let open = 18. + 58. * (0.5 + 0.5 * (u * 3.4 - t * 0.42).sin()).powi(2);
-        mid + long + slow + (k - 0.5) * open * 2. + (u * 6. + k * 3.4 + t * 0.8).sin() * 17.
-    };
-    let at = |k: f32, i: usize| {
-        let u = i as f32 / n as f32;
-        (f.x + f.w * u, y(k, u))
-    };
-    let glow = c.mix(WHITE, 0.72);
-    let bands = 7;
-    for b in 0..bands {
-        let (k0, k1) = (b as f32 / bands as f32, (b as f32 + 1.45) / bands as f32);
-        let mut p: Vec<(f32, f32)> = (0..=n).map(|i| at(k0, i)).collect();
-        p.extend((0..=n).rev().map(|i| at(k1, i)));
-        let s = (t * 0.7 + b as f32 * 0.9).sin() * 0.5 + 0.5;
-        g.poly_grad(&p, (f.x, 0.), (f.x + f.w, 0.), &[(0., glow.a(0.05)), (0.25 + 0.3 * s, glow.a(0.17)), (0.6 + 0.2 * s, glow.a(0.07)), (1., glow.a(0.2))]);
-    }
-    for (k, a) in [(0., 0.42), (0.32, 0.18), (0.62, 0.22), (1., 0.38)] {
-        let p: Vec<(f32, f32)> = (0..=n).map(|i| at(k, i)).collect();
-        g.line(&p, if a > 0.3 { 2.2 } else { 1.4 }, glow.mix(WHITE, 0.4).a(a))
-    }
-    for i in 0..46u32 {
-        let h = |k: u32| (i.wrapping_mul(2654435761).wrapping_mul(k).rotate_left(k * 5) % 1000) as f32 / 1000.;
-        let u = (h(3) + t * 0.006 * (0.5 + h(5))).fract();
-        let v = y(h(7), u) + (h(11) - 0.5) * 170. + 16. * (t * 0.7 + i as f32).sin();
-        let a = 0.5 + 0.5 * (t * (1. + h(13)) + i as f32 * 1.7).sin();
-        g.dot(f.x + f.w * u, v, 1.1 + 2.2 * h(17).powi(3), WHITE.a(0.1 + 0.6 * a * h(19)))
     }
 }
 impl Ui {

@@ -170,6 +170,10 @@ pub fn power(kind: usize) {
         .spawn();
 }
 pub unsafe fn open(h: HWND, id: &str) -> bool {
+    open_with(h, id, "")
+}
+/// То же с параметрами запуска
+pub unsafe fn open_with(h: HWND, id: &str, more: &str) -> bool {
     let cmd = if id.starts_with(r"shell:AppsFolder\") {
         "explorer.exe"
     } else {
@@ -180,7 +184,7 @@ pub unsafe fn open(h: HWND, id: &str) -> bool {
     } else if id.to_ascii_lowercase().ends_with("steam.exe") {
         "-bigpicture"
     } else {
-        ""
+        more
     };
     let cwd = std::path::Path::new(id)
         .parent()
@@ -318,7 +322,7 @@ pub fn wins(lib: &[Entry]) -> Vec<Win> {
             let mut b = [0u16; 256];
             let n = GetClassNameW(h, &mut b) as usize;
             let class = String::from_utf16_lossy(&b[..n]);
-            let shell = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Ghost"].contains(&class.as_str()) || class.starts_with("Orbit");
+            let shell = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Ghost"].contains(&class.as_str()) || class.starts_with("Orbit") && class != "OrbitPlay";
             if cloak != 0 || shell {
                 continue;
             }
@@ -368,7 +372,7 @@ pub fn tasks(lib: &[Entry]) -> Vec<Task> {
             let class = String::from_utf16_lossy(&b[..n]);
             let n = InternalGetWindowText(h, &mut b) as usize;
             let title = String::from_utf16_lossy(&b[..n]);
-            let shell = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Ghost"].contains(&class.as_str()) || class.starts_with("Orbit");
+            let shell = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Ghost"].contains(&class.as_str()) || class.starts_with("Orbit") && class != "OrbitPlay";
             if cloak != 0 || shell || title.trim().is_empty() {
                 continue;
             }
@@ -408,6 +412,13 @@ pub fn close(t: &Task) {
                 let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
+    }
+}
+/// Впереди окно Orbit Play с открытым сеансом PS5: кнопка PS и Create + Options нужны консоли.
+pub fn remote_live() -> bool {
+    unsafe {
+        let h = GetForegroundWindow();
+        !h.is_invalid() && !GetPropW(h, w!("OrbitPlayLive")).is_invalid()
     }
 }
 /// Закрывает принудительно, если это всё ещё та же программа.

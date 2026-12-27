@@ -1,5 +1,6 @@
 //! Вид Xbox 360: страницы из плиток, широкий баннер и белые карточки игр.
 use super::*;
+use crate::backs::{box_back, box_light};
 
 pub const PAGES: [&str; 6] = ["главная", "профиль", "игры", "программы", "музыка", "настройки"];
 /// Шаг между страницами, левый верхний угол плиток и их общая высота
@@ -293,7 +294,7 @@ impl Ui {
         let v = self.m.ps.v.clamp(0., 5.);
         let n = v as usize;
         let c = C(hues[n], 1.).mix(C(hues[(n + 1).min(5)], 1.), v.fract()).mix(C(0x0d5a2c, 1.), self.m.ds.v.clamp(0., 1.));
-        g.grad(f, 0., (f.x, f.y), (f.x, f.y + f.h), &[(0., c.mix(BLACK, 0.55)), (0.5, c.mix(BLACK, 0.35)), (1., C(0x050605, 1.))]);
+        box_back(g, c);
         let own = self.p.own;
         if let Some(w) = self.walls.last() {
             if let Some(i) = if own { w.img.as_ref().or(w.blur.as_ref()) } else { w.blur.as_ref() } {
@@ -301,12 +302,7 @@ impl Ui {
                 g.rect(f, 0., c.mix(BLACK, 0.5).a(if own { 0.2 } else { 0.35 }))
             }
         }
-        g.radial(f, f.cx(), f.y + f.h * 0.46, f.w * 0.62, &[(0., c.mix(WHITE, 0.25).a(0.34)), (0.6, c.a(0.12)), (1., c.a(0.))]);
-        // косые полосы света
-        for (x, w, a) in [(180., 210., 0.045), (560., 90., 0.035), (1240., 300., 0.04), (1650., 120., 0.05)] {
-            g.poly_grad(&[(x + 260., f.y), (x + 260. + w, f.y), (x + w - 260., f.y + f.h), (x - 260., f.y + f.h)], (0., f.y), (0., f.y + f.h), &[(0., WHITE.a(a)), (0.7, WHITE.a(0.))]);
-        }
-        g.grad(f, 0., (0., f.y), (0., f.y + f.h), &[(0., BLACK.a(0.5)), (0.24, BLACK.a(0.05)), (0.72, BLACK.a(0.1)), (1., BLACK.a(0.78))])
+        box_light(g, c)
     }
     fn slab(&mut self, g: &mut G, s: &Slab, b: R, on: f32) {
         match s.side {

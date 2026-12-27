@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod audio;
+mod backs;
 mod boot;
 mod caps;
 mod catalog;
@@ -70,6 +71,9 @@ enum Ev {
     Close,
 }
 thread_local! { static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(vec![]) }; }
+/// Кнопка мыши и клавиша нажаты именно в этом окне
+static PRESSED: AtomicBool = AtomicBool::new(false);
+static OURS: AtomicBool = AtomicBool::new(false);
 /// Windows сменила размер или расположение экранов
 static MOVED: AtomicBool = AtomicBool::new(false);
 static NO_CURSOR: AtomicBool = AtomicBool::new(true);
@@ -83,6 +87,43 @@ fn hide_cursor() {
         unsafe { SetCursor(None) };
     }
 }
+/// Кнопки, зажатые в момент возврата в Orbit, не действуют, пока их не отпустят
+#[derive(Default)]
+struct Hush {
+    front: bool,
+    since: u64,
+    held: u16,
+}
+impl Hush {
+    fn pass(&mut self, front: bool, k: u16, hit: u16, ms: u64) -> u16 {
+        if front && !self.front {
+            self.since = ms;
+            self.held = 0
+        }
+        self.front = front;
+        if !front {
+            return hit;
+        }
+        if ms - self.since < 120 {
+            self.held |= k
+        }
+        let hit = hit & !self.held;
+        self.held &= k;
+        hit
+    }
+}
+#[test]
+fn closing_press_is_not_ours() {
+    let a = pad::A;
+    let mut u = Hush::default();
+    assert_eq!(u.pass(false, a, a, 1000), a);
+    // окно вернулось вместе с нажатием
+    assert_eq!([u.pass(true, a, a, 1033), u.pass(true, a, 0, 1500), u.pass(true, 0, 0, 1600), u.pass(true, a, a, 1700)], [0, 0, 0, a]);
+    // нажатие заметили чуть позже окна
+    assert_eq!([u.pass(false, 0, 0, 2000), u.pass(true, 0, 0, 2033), u.pass(true, a, a, 2050), u.pass(true, 0, 0, 2100), u.pass(true, a, a, 2300)], [0, 0, 0, 0, a]);
+    // служебная кнопка срабатывает на отпускание: тоже не наша
+    assert_eq!([u.pass(false, 16, 0, 3000), u.pass(true, 16, 0, 3033), u.pass(true, 0, 16, 3300)], [0, 0, 0]);
+}
 fn emit(e: Ev) {
     EVENTS.with(|v| v.borrow_mut().push(e))
 }
@@ -94,7 +135,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_KEYDOWN => {
             let again = l.0 >> 30 & 1 == 1;
             let arrows = (37..=40).contains(&w.0) || w.0 == 8;
-            if !again || arrows {
+            // клавиша, зажатая ещё в другой программе, сюда не относится
+            if !again {
+                OURS.store(true, Ordering::Relaxed)
+            }
+            if !again || arrows && OURS.load(Ordering::Relaxed) {
                 emit(Ev::Key(w.0 as u16))
             }
         }
@@ -103,6 +148,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 emit(Ev::Char(c))
             }
         }
+        WM_LBUTTONDOWN => PRESSED.store(true, Ordering::Relaxed),
+        WM_KILLFOCUS => {
+            PRESSED.store(false, Ordering::Relaxed);
+            OURS.store(false, Ordering::Relaxed)
+        }
+        // кнопку могли нажать в окне, которое от этого закрылось
+        WM_LBUTTONUP if !PRESSED.swap(false, Ordering::Relaxed) => {}
         WM_LBUTTONUP => emit(Ev::Click((l.0 & 0xffff) as i16 as f32, (l.0 >> 16 & 0xffff) as i16 as f32)),
         WM_MOUSEWHEEL => emit(Ev::Wheel((w.0 >> 16 & 0xffff) as i16 > 0)),
         WM_MOUSEMOVE => {
@@ -172,6 +224,13 @@ fn games(ui: &Ui) -> Vec<String> {
     let open = system::tasks(&ui.lib).into_iter().filter(|t| t.game);
     let open = open.filter_map(|t| Some(t.path.parent()?.to_string_lossy().to_lowercase() + "\\"));
     known.chain(open).collect()
+}
+/// Тема для Orbit Play: он открывается на том же экране и в том же виде
+unsafe fn look_of(h: HWND, ui: &Ui) -> String {
+    let mut r = RECT::default();
+    let _ = GetWindowRect(h, &mut r);
+    let light = if ui.p.theme == 1 && ui.p.layout < 2 { " --light" } else { "" };
+    format!("--inside --go --look {}{light} --hue {:06x} --at {},{}", ui.p.layout, ui.tone().0, (r.left + r.right) / 2, (r.top + r.bottom) / 2)
 }
 /// Переходит в запущенную игру или программу. Возвращает, за какой игрой следить и нужен ли курсор.
 unsafe fn go(h: HWND, t: &system::Task, ui: &mut Ui, g: &mut gfx::G, focus: &mut system::Focus, before: &mut output::Before) -> (Playing, bool) {
@@ -345,6 +404,7 @@ unsafe fn run() -> Any<()> {
     let mut last = Instant::now();
     let mut dirty = true;
     let mut quit = false;
+    let mut hush = Hush::default();
     // после закрытия окна запустить обновлённую программу
     let mut renew = false;
     let mut probe = std::env::var("ORBIT_PROBE").ok().map(|f| Probe { file: f, ..Default::default() });
@@ -369,8 +429,9 @@ unsafe fn run() -> Any<()> {
             board.touch();
             panel.touch()
         }
-        // View + Menu / Create + Options: вернуться в Orbit из любого места
-        let combo = k & 48 == 48;
+        // View + Menu / Create + Options: вернуться в Orbit из любого места. В сеансе Orbit Play это кнопки консоли
+        let theirs = system::remote_live();
+        let combo = k & 48 == 48 && !theirs;
         let test = TEST.swap(0, Ordering::Relaxed);
         hit |= (test & 0xffff) as u16;
         // нажатие именно сейчас, без повторов от удержания
@@ -389,7 +450,7 @@ unsafe fn run() -> Any<()> {
                     9 => ui.doze(),
                     _ => {}
                 }
-                pad::guide()
+                pad::guide().filter(|_| !theirs || panel.busy())
             }
         };
         if combo && prev & 48 != 48 || guide == Some(pad::Guide::Long) {
@@ -421,6 +482,8 @@ unsafe fn run() -> Any<()> {
         }
         prev = k;
         let front = GetForegroundWindow() == h && !IsIconic(h).as_bool();
+        // нажатие, которым закрыли другую программу, здесь ничего не открывает
+        hit = hush.pass(front, k, hit, ms);
         // View / Create + Y / треугольник: управление переходит на второй экран и обратно
         if k & 32 != 0 && hit & pad::Y != 0 || test >> 16 == 8 {
             (chord, hit) = (k & 32 != 0, 0);
@@ -1392,7 +1455,7 @@ unsafe fn run() -> Any<()> {
                 Cmd::Launch(i) => {
                     let e = ui.lib[i].clone();
                     // проверка никогда не запускает настоящие игры
-                    if std::env::var_os("ORBIT_TEST").is_some() && !e.id.ends_with(".lnk") && std::env::var_os("ORBIT_EMU").is_none_or(|_| e.emu.is_none()) {
+                    if std::env::var_os("ORBIT_TEST").is_some() && !e.id.ends_with(".lnk") && std::env::var_os("ORBIT_EMU").is_none_or(|_| e.emu.is_none()) && !(e.remote() && std::env::var_os("ORBIT_PLAY_DATA").is_some()) {
                         ui.returned();
                         continue;
                     }
@@ -1423,6 +1486,7 @@ unsafe fn run() -> Any<()> {
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
                     let ok = match &e.emu {
                         Some(m) => m.open(h),
+                        None if e.remote() => system::open_with(h, &e.id, &look_of(h, &ui)),
                         None => system::open(h, &e.id),
                     };
                     if ok {
@@ -1432,6 +1496,7 @@ unsafe fn run() -> Any<()> {
                             ui.p.recent.retain(|x| *x != e.id);
                             ui.p.recent.insert(0, e.id.clone());
                             ui.p.recent.truncate(16);
+                            ui.p.ran.insert(e.id.clone(), now());
                             ui.p.save()
                         }
                         // меню не сворачивается: на экране «Запускаем…», пока не появится окно

@@ -71,6 +71,8 @@ pub struct Prefs {
     pub controller: usize,
     pub favorites: Vec<String>,
     pub recent: Vec<String>,
+    /// Когда игра запускалась отсюда: о своих Steam помнит сам, об остальных — только Orbit
+    pub ran: std::collections::HashMap<String, i64>,
     pub extra: Vec<String>,
     /// Папки с играми для эмуляторов
     pub roms: Vec<String>,
@@ -156,6 +158,7 @@ impl Default for Prefs {
             controller: 0,
             favorites: vec![],
             recent: vec![],
+            ran: Default::default(),
             extra: vec![],
             swap: vec![],
             awake: vec!["discord".into()],
@@ -415,6 +418,35 @@ pub fn absent() -> Vec<Entry> {
         })
         .collect()
 }
+/// Игры с PS5: отдельная программа в папке «Orbit Play» рядом с Orbit
+pub const PLAY: &str = "OrbitPlay.exe";
+fn remote(home: &Path) -> Option<Entry> {
+    let dir = home.join("Orbit Play");
+    let exe = dir.join(PLAY);
+    if !exe.is_file() {
+        return None;
+    }
+    let mut e = entry("PlayStation 5", "Консоль", strpath(&exe), true);
+    e.dir = low_dir(&dir);
+    (e.art, e.hero) = (dir.join("cover.png"), dir.join("hero.png"));
+    Some(e)
+}
+impl Entry {
+    pub fn remote(&self) -> bool {
+        Path::new(&self.id).file_name().is_some_and(|n| n == PLAY)
+    }
+}
+#[test]
+fn console_is_in_the_library() {
+    let d = env::temp_dir().join(format!("orbit-remote-{}", std::process::id()));
+    assert!(remote(&d).is_none());
+    fs::create_dir_all(d.join("Orbit Play")).unwrap();
+    fs::write(d.join("Orbit Play").join(PLAY), b"").unwrap();
+    let e = remote(&d).unwrap();
+    assert!(e.game && e.remote() && e.dir.ends_with("\\orbit play\\"));
+    assert!(!entry("x", "Steam", "steam://rungameid/1".into(), true).remote());
+    fs::remove_dir_all(&d).unwrap();
+}
 pub fn scan(pref: &Prefs) -> Vec<Entry> {
     let mut out = vec![];
     let played = crate::steam::Steam::open().map(|s| s.played()).unwrap_or_default();
@@ -488,6 +520,7 @@ pub fn scan(pref: &Prefs) -> Vec<Entry> {
             out.push(e);
         }
     }
+    out.extend(env::current_exe().ok().and_then(|p| remote(p.parent()?)));
     out.extend(crate::stores::find(&out));
     out.extend(crate::emu::find(&pref.extra, &pref.roms));
     for (name, exe) in [
@@ -549,6 +582,7 @@ pub fn scan(pref: &Prefs) -> Vec<Entry> {
         if pref.swap.contains(&x.id) {
             x.game = !x.game
         }
+        x.last = x.last.max(pref.ran.get(&x.id).copied().unwrap_or(0));
     }
     out.sort_by_key(|x| {
         (
@@ -567,7 +601,8 @@ pub fn scan(pref: &Prefs) -> Vec<Entry> {
             } else {
                 5
             },
-            -x.last,
+            // приставка видна сразу, пока её ни разу не открывали
+            if x.remote() && x.last == 0 { i64::MIN } else { -x.last },
             x.name.to_lowercase(),
         )
     });

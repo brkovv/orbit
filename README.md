@@ -46,6 +46,12 @@ Create + треугольник (View + Y) переводит геймпад н�
 
 <img src="docs/img/guide.jpg" alt="Игра на одном мониторе, гайд на другом" width="100%">
 
+## PS5 на экране компьютера
+
+**Orbit Play** показывает игры с вашей PS5 по домашней сети и запускается прямо из Orbit. Увеличение картинки через FSR или NVIDIA RTX, генерация до 240 кадров, вибрация и упругие курки DualSense.
+
+Кадры строит сам Orbit или LSFG 4. Для LSFG 4 нужна своя копия [Lossless Scaling](https://store.steampowered.com/app/993090/) из Steam: в Orbit её нет, он только подключается к установленной. Подробнее: [remote/app](remote/app/README.md).
+
 ## Достижения и коробки
 
 <table>
@@ -93,6 +99,6 @@ bash build.sh test
 
 ## Чужие компоненты и товарные знаки
 
-Список лицензий лежит в [THIRD_PARTY.md](THIRD_PARTY.md).
+Список лицензий лежит в [THIRD_PARTY.md](THIRD_PARTY.md). Orbit Play — отдельная программа под [AGPL-3.0](remote/app/LICENSE).
 
 Orbit не связан с Sony, Microsoft, Nintendo и Valve и не одобрен ими. Их логотипов, звуков и шрифтов в проекте нет. Названия и обложки игр в трейлере принадлежат правообладателям.
