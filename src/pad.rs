@@ -338,6 +338,190 @@ fn motor() -> Sender<Job> {
     tx
 }
 
+// ---------- тачпад ----------
+/// Что сделали пальцы на тачпаде DualSense с прошлого вопроса
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Touch {
+    /// Путь в точках тачпада, быстрые движения уже усилены
+    pub x: f32,
+    pub y: f32,
+    /// Два пальца: прокрутка
+    pub roll: f32,
+    /// Тачпад вдавили и отпустили
+    pub down: bool,
+    pub up: bool,
+    /// Касание одним пальцем и двумя
+    pub tap: bool,
+    pub right: bool,
+}
+type Finger = Option<(u8, f32, f32)>;
+#[derive(Default)]
+struct Glass {
+    was: [Finger; 2],
+    from: Option<Instant>,
+    /// Сколько прошли с начала касания, было ли два пальца, вдавлен ли тачпад
+    path: f32,
+    two: bool,
+    press: bool,
+    /// После щелчка палец проседает: столько пути ещё не считается
+    hush: f32,
+    seen: Option<Instant>,
+    sum: Touch,
+}
+impl Glass {
+    fn feed(&mut self, now: [Finger; 2], press: bool, at: Instant) {
+        let n = now.iter().flatten().count();
+        let mut d = [None; 2];
+        for i in 0..2 {
+            // другой номер касания — другой палец: прыжка быть не должно
+            if let (Some(a), Some(b)) = (self.was[i], now[i]) {
+                if a.0 == b.0 {
+                    d[i] = Some((b.1 - a.1, b.2 - a.2))
+                }
+            }
+        }
+        if n > 0 {
+            if self.from.is_none() {
+                (self.from, self.path, self.two, self.hush) = (Some(at), 0., false, 0.)
+            }
+            self.two |= n == 2;
+            self.seen = Some(at)
+        }
+        let len = d.iter().flatten().map(|v| v.0.hypot(v.1)).fold(0., f32::max);
+        self.path += len;
+        if press != self.press {
+            self.press = press;
+            self.hush = 14.;
+            match (press, self.two) {
+                (true, true) => self.sum.right = true,
+                (true, _) => self.sum.down = true,
+                (false, _) => self.sum.up = true,
+            }
+            // вдавленный тачпад — не касание
+            self.path += 1000.
+        }
+        if self.hush > 0. {
+            self.hush -= len
+        } else if n == 2 {
+            if let [Some(a), Some(b)] = d {
+                self.sum.roll += (a.1 + b.1) / 2.
+            }
+        } else if !self.two || press {
+            if let Some(v) = d.iter().flatten().next() {
+                let k = 0.75 + (len / 14.).min(1.9);
+                self.sum.x += v.0 * k;
+                self.sum.y += v.1 * k
+            }
+        }
+        if n == 0 {
+            if let Some(t) = self.from.take() {
+                if at - t < Duration::from_millis(220) && self.path < 45. {
+                    if self.two { self.sum.right = true } else { self.sum.tap = true }
+                }
+            }
+        }
+        self.was = now
+    }
+}
+thread_local! { static GLASS: RefCell<Glass> = RefCell::default(); }
+/// Пальцы и нажатие тачпада из отчёта. None — короткий отчёт Bluetooth без тачпада.
+fn fingers(b: &[u8]) -> Option<([Finger; 2], bool)> {
+    let o = match (b.first()?, b.len()) {
+        (1, 64) => 1,
+        (49, 42..) => 2,
+        _ => return None,
+    };
+    let one = |n: usize| {
+        let t = &b[o + 32 + n * 4..o + 36 + n * 4];
+        (t[0] & 0x80 == 0).then(|| (t[0] & 0x7f, (t[1] as u16 | (t[2] as u16 & 15) << 8) as f32, ((t[2] >> 4) as u16 | (t[3] as u16) << 4) as f32))
+    };
+    Some(([one(0), one(1)], b[o + 9] & 2 != 0))
+}
+/// Забирает накопленное
+pub fn touch() -> Touch {
+    GLASS.with(|g| std::mem::take(&mut g.borrow_mut().sum))
+}
+/// Тачпада касались только что: курсор должен идти ровно
+pub fn touching() -> bool {
+    GLASS.with(|g| g.borrow().seen.is_some_and(|t| t.elapsed().as_millis() < 900))
+}
+/// Тачпад двигает курсор мыши. held — вдавлен ли он сейчас; true — был щелчок.
+pub unsafe fn slide(t: Touch, held: &mut bool, rest: &mut (f32, f32, f32)) -> bool {
+    if t.x != 0. || t.y != 0. {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        // один проход пальца по тачпаду — примерно ширина главного экрана
+        let k = GetSystemMetrics(SM_CXSCREEN).max(1280) as f32 / 1920.;
+        let (x, y) = (rest.0 + t.x * k, rest.1 + t.y * k);
+        (rest.0, rest.1) = (x.fract(), y.fract());
+        let _ = SetCursorPos(p.x + x as i32, p.y + y as i32);
+    }
+    rest.2 += t.roll * 0.9;
+    if rest.2.abs() >= 20. {
+        // пальцы ведут страницу за собой, как на телефоне
+        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, rest.2 as i32, 0);
+        rest.2 = 0.
+    }
+    if t.down && !*held {
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        *held = true
+    }
+    if t.up {
+        release(held)
+    }
+    if t.tap {
+        mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    }
+    if t.right {
+        mouse_event(MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
+    }
+    t.down || t.tap || t.right
+}
+#[test]
+fn glass_is_a_mouse() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let f = |n, x, y| Some((n, x, y));
+    let mut g = Glass::default();
+    // палец ведёт курсор, новый палец не даёт прыжка
+    g.feed([f(1, 100., 100.), None], false, at(0));
+    g.feed([f(1, 110., 95.), None], false, at(4));
+    let a = std::mem::take(&mut g.sum);
+    assert!(a.x > 10. && a.y < -3. && !a.tap);
+    g.feed([f(2, 900., 900.), None], false, at(8));
+    assert_eq!((g.sum.x, g.sum.y), (0., 0.));
+    g.feed([None, None], false, at(400));
+    assert_eq!(std::mem::take(&mut g.sum), Touch::default());
+    // короткое касание — щелчок, двумя пальцами — правая кнопка
+    g.feed([f(3, 500., 500.), None], false, at(1000));
+    g.feed([None, None], false, at(1090));
+    assert_eq!(std::mem::take(&mut g.sum), Touch { tap: true, ..Default::default() });
+    g.feed([f(4, 500., 500.), f(5, 700., 500.)], false, at(2000));
+    g.feed([None, None], false, at(2090));
+    assert_eq!(std::mem::take(&mut g.sum), Touch { right: true, ..Default::default() });
+    // вдавили, потащили, отпустили
+    g.feed([f(6, 500., 500.), None], false, at(3000));
+    g.feed([f(6, 500., 500.), None], true, at(3010));
+    g.feed([f(6, 520., 500.), None], true, at(3020));
+    g.feed([f(6, 540., 500.), None], true, at(3030));
+    g.feed([f(6, 540., 500.), None], false, at(3040));
+    g.feed([None, None], false, at(3050));
+    assert!(g.sum.down && g.sum.up && !g.sum.tap && g.sum.x > 20. && g.sum.x < 60.);
+    std::mem::take(&mut g.sum);
+    // два пальца листают, а не двигают курсор
+    g.feed([f(7, 500., 500.), f(8, 700., 500.)], false, at(4000));
+    g.feed([f(7, 500., 460.), f(8, 700., 460.)], false, at(4100));
+    g.feed([f(7, 500., 460.), None], false, at(4110));
+    g.feed([f(7, 480., 460.), None], false, at(4120));
+    assert_eq!((g.sum.x, g.sum.roll), (0., -40.));
+    // отчёт: первый палец на месте, второго нет
+    let mut b = [0u8; 64];
+    (b[0], b[10]) = (1, 2);
+    b[33..41].copy_from_slice(&[5, 0x80, 0x27, 0x10, 0x80, 0, 0, 0]);
+    assert_eq!(fingers(&b), Some(([f(5, 0x780 as f32, 0x102 as f32), None], true)));
+    assert_eq!(fingers(&b[..10]), None);
+}
+
 fn decode(b: &[u8]) -> Option<State> {
     if b.len() < 10 || !matches!(b[0], 1 | 49) {
         return None;
@@ -420,6 +604,9 @@ pub unsafe fn raw(l: LPARAM) {
         if let Some(s) = decode(b) {
             let now = Instant::now();
             KEYS.with(|k| k.borrow_mut().feed(0, home_key(b), now));
+            if let Some((f, press)) = fingers(b) {
+                GLASS.with(|g| g.borrow_mut().feed(f, press, now))
+            }
             if let Some(p) = charge(b) {
                 CHARGE.with(|c| c.set(Some((now, p))))
             }

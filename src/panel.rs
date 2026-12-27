@@ -43,6 +43,8 @@ pub enum Do {
     Meter,
     /// 0 пауза или продолжить, 1 следующая, 2 предыдущая
     Music(usize),
+    /// Включить плейлист Spotify
+    Tune(crate::spotify::Card),
     /// Громкость одной программы
     Voice(String, f32),
     /// Таймер сна
@@ -53,6 +55,8 @@ pub enum Do {
     Guide(Option<usize>),
     /// Передать геймпад странице на втором экране
     Pilot,
+    /// Курсор на втором экране, что бы там ни было открыто
+    Reach,
     /// Листать страницу на втором экране
     Web(crate::web::Hand),
 }
@@ -188,6 +192,8 @@ pub struct Panel {
     pub hue: Tone,
     /// Есть ли второй экран и открыт ли на нём гайд
     pub guide: Option<bool>,
+    /// Плейлисты Spotify, если он подключён
+    pub tunes: Vec<crate::spotify::Card>,
     /// Раздел, место в каждом разделе и когда раздел сменился — для видов со списками
     bi: usize,
     at: [usize; 4],
@@ -352,6 +358,18 @@ impl Panel {
     pub fn busy(&self) -> bool {
         self.open || self.pic.is_some()
     }
+    /// Что играет сейчас
+    fn track_rows(&self) -> Vec<Row> {
+        let row = |icon, title: &str, sub: String, side, act| Row { icon, task: None, title: title.into(), sub, side, act };
+        match &self.music.track {
+                Some(t) => vec![
+                    row(if t.playing { '\u{E769}' } else { '\u{E768}' }, &t.title, if t.artist.is_empty() { t.app.clone() } else { format!("{}  ·  {}", t.artist, t.app) }, Side::Text(if t.playing { "Играет" } else { "Пауза" }.into()), Do::Music(0)),
+                    row('\u{E893}', "Следующая", String::new(), Side::None, Do::Music(1)),
+                    row('\u{E892}', "Предыдущая", String::new(), Side::None, Do::Music(2)),
+                ],
+                None => vec![row('\u{E8D6}', "Ничего не играет", "Включите музыку в Spotify, браузере или другой программе".into(), Side::None, Do::None)],
+        }
+    }
     fn rows(&self) -> Vec<Row> {
         let row = |icon, title: &str, sub: String, side, act| Row { icon, task: None, title: title.into(), sub, side, act };
         match &self.pop {
@@ -384,6 +402,10 @@ impl Panel {
                 if self.guide == Some(true) {
                     v.push(row('\u{E7FC}', "Управлять с джойстика", "Курсор, поиск и клавиатура на втором экране".into(), Side::None, Do::Pilot))
                 }
+                if self.guide != Some(true) {
+                    let keys = if caps::now().ps { "Create + треугольник, без этого меню" } else { "View + Y, без этого меню" };
+                    v.push(row('\u{E7FC}', "Перейти на второй экран", keys.into(), Side::None, Do::Reach))
+                }
                 v.extend(crate::web::PAGES.iter().enumerate().filter(|p| p.0 > 0 || self.entry(self.now).is_some_and(|e| crate::web::saved(&e.id))).map(|(n, p)| row(p.1, p.0, p.2.into(), Side::None, Do::Guide(Some(n)))));
                 if self.guide == Some(true) {
                     v.push(row('\u{E8A3}', "Крупнее", String::new(), Side::None, Do::Web(crate::web::Hand::Zoom(1))));
@@ -392,14 +414,11 @@ impl Panel {
                 }
                 v
             }
-            Some(Pop::Music) => match &self.music.track {
-                Some(t) => vec![
-                    row(if t.playing { '\u{E769}' } else { '\u{E768}' }, &t.title, if t.artist.is_empty() { t.app.clone() } else { format!("{}  ·  {}", t.artist, t.app) }, Side::Text(if t.playing { "Играет" } else { "Пауза" }.into()), Do::Music(0)),
-                    row('\u{E893}', "Следующая", String::new(), Side::None, Do::Music(1)),
-                    row('\u{E892}', "Предыдущая", String::new(), Side::None, Do::Music(2)),
-                ],
-                None => vec![row('\u{E8D6}', "Ничего не играет", "Включите музыку в Spotify, браузере или другой программе".into(), Side::None, Do::None)],
-            },
+            Some(Pop::Music) => {
+                let mut v = self.track_rows();
+                v.extend(self.tunes.iter().map(|c| row('\u{E8D6}', &c.name, c.sub.clone(), Side::None, Do::Tune(c.clone()))));
+                v
+            }
             Some(Pop::Pad) => {
                 let (s, sub) = match self.charge {
                     Some(p) => (p.text(), if p.charging { "Заряжается" } else { "Работает от аккумулятора" }),

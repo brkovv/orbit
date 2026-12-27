@@ -378,6 +378,37 @@ impl Steam {
         v
     }
 }
+impl Steam {
+    /// Название и папка игры так, как их знает сам Steam
+    pub fn place(&self, app: u32) -> Option<(String, String)> {
+        crate::catalog::files(&self.root.join("appcache/appinfo"), 0).into_iter().find_map(|p| place(&fs::read(p).ok()?, app))
+    }
+}
+fn place(b: &[u8], app: u32) -> Option<(String, String)> {
+    let at = find(b, 0, b.len(), b"appinfo\0appid\0")?;
+    let key = |tag: u8, name: &[u8]| {
+        let n = b[at..].split(|c| *c == 0).position(|s| s == name)? as u32;
+        Some([&[tag][..], &n.to_le_bytes()].concat())
+    };
+    // запись игры: номер, за ним сразу раздел common
+    let (id, common) = (key(2, b"appid")?, key(0, b"common")?);
+    let head = |p: usize| b.get(p + 9..p + 14) == Some(&common[..]);
+    let mine = [&id[..], &app.to_le_bytes(), &common].concat();
+    let from = find(b, 0, b.len(), &mine)? + 9;
+    let mut to = from;
+    loop {
+        match find(b, to, b.len(), &id) {
+            Some(i) if head(i) => break to = i,
+            Some(i) => to = i + 1,
+            None => break to = b.len(),
+        }
+    }
+    let text = |k: Vec<u8>| {
+        let j = find(b, from, to, &k)? + 5;
+        String::from_utf8(b[j..to].split(|c| *c == 0).next()?.to_vec()).ok().filter(|s| !s.is_empty())
+    };
+    Some((text(key(1, b"name")?)?, text(key(1, b"installdir")?)?))
+}
 /// Номера приложений из всех лицензий, кроме служебной нулевой
 fn packages(b: &[u8]) -> HashSet<u32> {
     let mut out = HashSet::new();
@@ -514,6 +545,19 @@ fn app_names(b: &[u8], out: &mut HashMap<u32, (String, String)>) {
             out.insert(id, (text(j), t.to_lowercase()));
         }
     }
+}
+/// Открыт ли сам Steam
+pub fn awake() -> bool {
+    use windows::Win32::{Foundation::CloseHandle, System::Threading::*};
+    let pid = crate::catalog::reg_u32(r"Software\Valve\Steam\ActiveProcess", "pid").unwrap_or(0);
+    // номер мог остаться от прошлого запуска и достаться другой программе
+    pid != 0
+        && unsafe {
+            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+            let p = crate::system::image(h);
+            let _ = CloseHandle(h);
+            p.is_some_and(|p| p.to_string_lossy().to_lowercase().ends_with("steam.exe"))
+        }
 }
 pub fn running() -> u32 {
     crate::catalog::reg_u32(r"Software\Valve\Steam", "RunningAppID").unwrap_or(0)

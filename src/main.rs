@@ -5,8 +5,10 @@ mod boot;
 mod caps;
 mod catalog;
 mod clip;
+mod depot;
 mod disk;
 mod emu;
+mod epic;
 mod fresh;
 mod gfx;
 mod intro;
@@ -22,18 +24,23 @@ mod board;
 mod media;
 mod meter;
 mod multi;
+mod quiet;
+mod reach;
 mod rec;
 mod update;
 mod services;
+mod shop;
 mod shot;
 mod side;
 mod skin;
+mod spotify;
 mod start;
 mod stats;
 mod steam;
 mod stores;
 mod system;
 mod toast;
+mod trust;
 mod ui;
 mod web;
 #[cfg(feature = "film")]
@@ -218,6 +225,19 @@ impl Play {
 /// Как часто обновляется временный кадр, секунды
 const FRAME: u64 = 300;
 type Playing = Option<Play>;
+/// Игра, которую открыли не отсюда или до перезапуска Orbit: её окно сейчас впереди
+unsafe fn adopt(ui: &Ui, front: isize) -> Playing {
+    let mut pid = 0;
+    GetWindowThreadProcessId(HWND(front as _), Some(&mut pid));
+    let t = system::tasks(&ui.lib).into_iter().find(|t| t.game && (t.h == front || pid != 0 && t.pid == pid))?;
+    Some(Play::new(&ui.lib[t.entry?], front))
+}
+/// Сколько миллисекунд не трогали мышь и клавиатуру
+fn untouched() -> u32 {
+    use windows::Win32::{System::SystemInformation::GetTickCount, UI::Input::KeyboardAndMouse::*};
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { if GetLastInputInfo(&mut i).as_bool() { GetTickCount().wrapping_sub(i.dwTime) } else { u32::MAX } }
+}
 /// Папки игр, которые нельзя приостанавливать вместе с остальными программами
 fn games(ui: &Ui) -> Vec<String> {
     let known = ui.lib.iter().filter(|e| e.game && !e.absent && !e.dir.is_empty()).map(|e| e.dir.clone());
@@ -282,6 +302,7 @@ unsafe fn run() -> Any<()> {
         pad::home(old);
         return Ok(());
     }
+    quiet::stop();
     let woke = system::Focus::recover();
     output::Before::recover();
     RegisterClassW(&WNDCLASSW {
@@ -352,6 +373,9 @@ unsafe fn run() -> Any<()> {
     let mut lazy = Instant::now();
     let mut media = media::Media::new();
     let mut heard = Instant::now();
+    let mut spot = spotify::Spotify::new();
+    let mut market = shop::Shop::new();
+    let mut store = depot::Depot::new();
     let cam = shot::Cam::new();
     // снимок по кнопке ждёт, пока панель уйдёт с экрана
     let mut snap: Option<(Instant, isize, String)> = None;
@@ -400,11 +424,23 @@ unsafe fn run() -> Any<()> {
     let mut warm = false;
     // геймпад управляет гайдом на втором экране; сочетание нажато и ещё не отпущено
     let (mut pilot, mut chord) = (web::Pilot::default(), false);
+    // курсор на втором экране поверх чего угодно
+    let mut reach = reach::Reach::default();
+    // тачпад вдавлен; дробные остатки пути курсора и прокрутки
+    let (mut tack, mut trest) = (false, (0f32, 0f32, 0f32));
+    // рабочий стол открыли нарочно: второй экран тоже нужен ему
+    let mut desk = false;
+    let home = arg("--home");
+    let mut guard = start::Guard::default();
+    // окно, которое уже проверили: не игра ли это
+    let mut known = (0isize, Instant::now());
     let mut guide_look = side::guide::Guide::default();
     let mut last = Instant::now();
     let mut dirty = true;
     let mut quit = false;
     let mut hush = Hush::default();
+    // просьба перейти на второй экран
+    let mut cross = false;
     // после закрытия окна запустить обновлённую программу
     let mut renew = false;
     let mut probe = std::env::var("ORBIT_PROBE").ok().map(|f| Probe { file: f, ..Default::default() });
@@ -461,6 +497,7 @@ unsafe fn run() -> Any<()> {
             }
             panel.close(false);
             pilot.stop();
+            reach.stop();
             board.open = false;
             pad::home(h);
         }
@@ -487,21 +524,57 @@ unsafe fn run() -> Any<()> {
         // View / Create + Y / треугольник: управление переходит на второй экран и обратно
         if k & 32 != 0 && hit & pad::Y != 0 || test >> 16 == 8 {
             (chord, hit) = (k & 32 != 0, 0);
-            if pilot.on {
+            // куда возвращаться и свободный монитор рядом
+            let f = if panel.busy() { panel.back } else { GetForegroundWindow().0 as isize };
+            if reach.on {
+                reach.stop();
+                board.open = false;
+                pad::home(if IsWindow(Some(HWND(reach.back as _))).as_bool() { HWND(reach.back as _) } else { h })
+            } else if pilot.on {
                 pilot.stop();
                 board.open = false;
                 pad::home(if IsWindow(Some(HWND(pilot.back as _))).as_bool() { HWND(pilot.back as _) } else { h })
             } else if web::open() {
-                let f = if panel.busy() { panel.back } else { GetForegroundWindow().0 as isize };
                 let (page, game) = web::window();
                 panel.close(false);
                 pilot.start(if f == page { game } else { f })
-            } else if let Some(p) = playing.as_ref().filter(|p| p.front() || panel.busy()) {
-                if let (Some(m), Some(e)) = (web::spot(p.h), ui.lib.iter().find(|e| e.id == p.id).cloned()) {
-                    let info = if panel.busy() { panel.info.clone() } else { ui.lib.iter().position(|e| e.id == p.id).map(|i| ui.known(i)).unwrap_or_default() };
-                    web::show(m, None, &e, &info, ui.p.layout)
+            } else {
+                cross = true
+            }
+        }
+        if std::mem::take(&mut cross) {
+            let f = if panel.busy() { panel.back } else { GetForegroundWindow().0 as isize };
+            if let Some(m) = web::spot(f) {
+                if playing.is_none() && f != h.0 as isize {
+                    playing = adopt(&ui, f)
+                }
+                let game = playing.as_ref().filter(|p| p.h == f || p.front()).and_then(|p| ui.lib.iter().position(|e| e.id == p.id));
+                // программа, которую там открыли, важнее всего остального
+                match (reach::top(&m), game) {
+                    (Some(w), _) => {
+                        panel.close(false);
+                        reach.start(f, m, w)
+                    }
+                    (None, Some(i)) => {
+                        let info = if panel.busy() { panel.info.clone() } else { ui.known(i) };
+                        web::show(m, None, &ui.lib[i].clone(), &info, ui.p.layout)
+                    }
+                    (None, None) => {
+                        if let Some(w) = sides.window(&m.gdi) {
+                            panel.close(false);
+                            reach.start(f, m, w)
+                        }
+                    }
                 }
             }
+        }
+        if let Some(c) = web::called() {
+            web::close();
+            match c {
+                web::Call::Steam(app) => ui.fetch(app),
+                web::Call::Epic => ui.epic_put(None),
+            }
+            dirty = true
         }
         if web::wanted() {
             let back = if panel.busy() { panel.back } else { web::window().1 };
@@ -523,6 +596,7 @@ unsafe fn run() -> Any<()> {
                     }
                     Btn::Home => web::home(),
                     Btn::Back => web::hand(web::Hand::Back),
+                    Btn::Again => web::hand(web::Hand::Again),
                     Btn::Zoom(d) => web::hand(web::Hand::Zoom(d)),
                     Btn::Close => web::close(),
                 }
@@ -533,10 +607,39 @@ unsafe fn run() -> Any<()> {
             guide_look.tick(&mut g, &Default::default(), None);
         }
         // пока геймпад у гайда, меню Orbit его не слышит
-        let front = front && !pilot.on;
+        let front = front && !pilot.on && !reach.on;
+        // тачпад — мышь; в игре и в сеансе PS5 он принадлежит им
+        let t = pad::touch();
+        let mine = match ui.p.glass {
+            0 => false,
+            1 => panel.busy() || !playing.as_ref().is_some_and(|p| p.front()),
+            _ => true,
+        };
+        if mine && !system::remote_live() {
+            if pad::slide(t, &mut tack, &mut trest) && ui.p.rumble {
+                tick(0)
+            }
+        } else {
+            pad::release(&mut tack)
+        }
+        // чужое окно вышло поверх меню само
+        let busy = !ui.p.solo || starting.is_some() || leave.is_some() || desktop || away || panel.busy() || pilot.on || reach.on || snap.is_some() || elevated.is_some();
+        if busy {
+            guard.rest()
+        } else {
+            let f = GetForegroundWindow().0 as isize;
+            if guard.look(h.0 as isize, f, untouched() > 700, || system::wins(&ui.lib), &ui.lib) {
+                let name = system::tasks(&ui.lib).into_iter().find(|t| t.h == f).map(|t| t.title);
+                pad::home(h);
+                if let Some(n) = name {
+                    toasts.tell('\u{E7AC}', "Окно осталось под Orbit", format!("{n}: меню, «Запущено сейчас»"))
+                }
+            }
+        }
         if guide == Some(pad::Guide::Short) && !(front && ui.skip()) {
-            let piloted = pilot.on.then_some(pilot.back);
+            let piloted = pilot.on.then_some(pilot.back).or(reach.on.then_some(reach.back));
             pilot.stop();
+            reach.stop();
             if panel.open {
                 panel.close(true)
             } else if !panel.busy() {
@@ -553,6 +656,9 @@ unsafe fn run() -> Any<()> {
                     back = game
                 }
                 board.open = false;
+                if playing.is_none() && starting.is_none() && back != h.0 as isize {
+                    playing = adopt(&ui, back)
+                }
                 if let Some(p) = playing.as_mut().filter(|p| ui.p.resume && p.front()) {
                     // кадр снимается до панели, чтобы она в него не попала
                     cam.last(back, &p.id, true);
@@ -564,6 +670,10 @@ unsafe fn run() -> Any<()> {
                 panel.fill(back, system::tasks(&ui.lib), &ui.lib, st, pad::power(), ui.p.rumble);
                 cam.hold(true);
                 panel.meter = ui.p.meter;
+                panel.tunes = ui.spot.lists.clone();
+                if panel.tunes.is_empty() {
+                    spot.tell(spotify::Job::Lists)
+                }
                 if warm != ui.p.heat {
                     (warm, meter) = (ui.p.heat, None)
                 }
@@ -610,6 +720,37 @@ unsafe fn run() -> Any<()> {
                 ui.music = n;
                 dirty = true
             }
+        }
+        if let Some(s) = spot.news() {
+            if panel.busy() {
+                panel.tunes = s.lists.clone();
+                panel.touch();
+                if !s.say.is_empty() && s.say != ui.spot.say {
+                    toasts.tell('\u{E8D6}', "Spotify", s.say.clone())
+                }
+            }
+            ui.spot = s;
+            dirty = true
+        }
+        if let Some(s) = store.news() {
+            if !s.busy {
+                ui.note(s.say.clone());
+                // удалённая игра уходит из списка
+                if !ui.launching() {
+                    let l = scan(&ui.p);
+                    ui.set_lib(l);
+                    find_absent(&more)
+                }
+            }
+            ui.depot = s;
+            dirty = true
+        }
+        if let Some(s) = market.news() {
+            ui.shop = s;
+            dirty = true
+        }
+        if spot.returned() {
+            pad::home(h)
         }
         // второй экран: раз в секунду, а при смене игры сразу
         for t in sides.taps() {
@@ -704,6 +845,19 @@ unsafe fn run() -> Any<()> {
                 None => {}
             }
             let mut over = false;
+            // игру могли открыть из лаунчера, или Orbit перезапустился, пока она шла
+            let f = GetForegroundWindow().0 as isize;
+            if playing.is_none() && starting.is_none() && !front && !panel.busy() && f != 0 && (f != known.0 || known.1.elapsed().as_secs() >= 5) {
+                known = (f, Instant::now());
+                playing = adopt(&ui, f);
+                // лаунчер мог открыться и позже: без мыши его окно с геймпада не нажать
+                if !desktop && playing.is_none() && !web::open() {
+                    desktop = system::wins(&[]).iter().any(|w| w.h == f && !w.small && w.share < 0.95 && start::launcher(&w.path))
+                }
+            }
+            if playing.is_some() {
+                desk = false
+            }
             if let Some(p) = &mut playing {
                 let mut alive = p.app > 0 && now == p.app;
                 // Steam знает только об одной игре, об остальных говорят их окна
@@ -720,6 +874,10 @@ unsafe fn run() -> Any<()> {
                 if alive {
                     p.end = None
                 } else {
+                    // после игры вперёд выходит окно лаунчера, а не меню
+                    if ui.p.solo && p.end.is_none() && !front && !panel.busy() {
+                        pad::home(h)
+                    }
                     over = p.end.get_or_insert_with(Instant::now).elapsed().as_secs() >= 3
                 }
                 let top = p.front() && !panel.busy();
@@ -775,8 +933,11 @@ unsafe fn run() -> Any<()> {
                 badge.hide()
             }
             panel.stats = meter::words(n, cam.fps(), false);
-            let on = (front || playing.is_some() || starting.is_some() || web::open() && web::window().0 == GetForegroundWindow().0 as isize) && !desktop;
-            if desktop && web::open() {
+            // меню по кнопке PS ничего на втором экране не меняет
+            let away = panel.busy() || reach.on;
+            let used = front || playing.is_some() || starting.is_some() || away && sides.any() || web::open() && web::window().0 == GetForegroundWindow().0 as isize;
+            let on = shown_beside(home, boot::desktop_ready(), desk, desktop && !away, used);
+            if (desk || desktop && !home) && web::open() {
                 web::close()
             }
             if let Some(s) = web::trouble() {
@@ -938,6 +1099,14 @@ unsafe fn run() -> Any<()> {
                             }
                             entered(&e.id)
                         }
+                        if s.quiet && s.wait > Duration::from_secs(60) {
+                            // курсор сразу на окне лаунчера: крестик нажимает то, на что он показывает
+                            let mut r = RECT::default();
+                            if GetWindowRect(HWND(w as _), &mut r).is_ok() {
+                                let _ = SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                            }
+                            toasts.tell('\u{E7FC}', "Окно лаунчера", format!("Левый стик двигает курсор, {} нажимает", if ui.ps { "крестик" } else { "A" }))
+                        }
                         desktop = !s.game && e.as_ref().is_none_or(|e| e.source != "Big Picture");
                         away = true;
                         leave = Some((Instant::now(), w, false));
@@ -1013,7 +1182,7 @@ unsafe fn run() -> Any<()> {
                         panel.close(false);
                         focus.restore();
                         before.restore();
-                        (desktop, away, playing) = (true, true, None);
+                        (desktop, away, playing, desk) = (true, true, None, true);
                         desktop_on(h);
                         if boot::desktop_ready() {
                             pad::tap(77, 91)
@@ -1043,6 +1212,7 @@ unsafe fn run() -> Any<()> {
                         panel.close(true)
                     }
                     Do::Music(n) => media.act(n),
+                    Do::Tune(c) => spot.tell(spotify::Job::Play(c)),
                     Do::Voice(n, v) => media.level(&n, v),
                     Do::Nap => nap::turn(1, !ui.loads.is_empty()),
                     Do::Guide(None) => web::close(),
@@ -1052,6 +1222,7 @@ unsafe fn run() -> Any<()> {
                         }
                     }
                     Do::Web(x) => web::hand(x),
+                    Do::Reach => cross = true,
                     Do::Pilot => {
                         panel.close(false);
                         pilot.start(panel.back)
@@ -1101,14 +1272,16 @@ unsafe fn run() -> Any<()> {
         if !front {
             still = None;
             leave = None;
-            if pilot.on {
+            if pilot.on || reach.on {
                 // печатают на втором экране
                 let mut s = s;
                 s.k |= (test & 0xffff) as u16;
-                for a in pilot.tick(s, if board.open { 0 } else { hit }, ms, board.open) {
+                let key = if board.open { 0 } else { hit };
+                let list = if reach.on { reach.tick(s, key, ms, board.open) } else { pilot.tick(s, key, ms, board.open) };
+                for a in list {
                     match a {
                         web::Ask::Type => {
-                            board.on = web::screen();
+                            board.on = if reach.on { Some(reach.mon.clone()) } else { web::screen() };
                             board.start();
                             sound.play(3, ui.p.volume)
                         }
@@ -1139,7 +1312,7 @@ unsafe fn run() -> Any<()> {
                     }
                     board.apply(o)
                 }
-            } else if !pilot.on && (desktop || starting.is_some()) && pad::pointer(s, hit, &mut held, &mut wheel, ms) {
+            } else if !pilot.on && !reach.on && (desktop || starting.is_some()) && pad::pointer(s, hit, &mut held, &mut wheel, ms) {
                 board.on = None;
                 board.start();
                 sound.play(3, ui.p.volume)
@@ -1161,7 +1334,7 @@ unsafe fn run() -> Any<()> {
             }
             last = Instant::now();
             // в игре опрашиваем геймпад реже, чтобы не тратить процессор
-            let nap = if toasts.busy() || desktop || starting.is_some() || pilot.on || board.open || snap.is_some() || mapping || pad::holding() { 8 } else { 33 };
+            let nap = if toasts.busy() || desktop || starting.is_some() || pilot.on || reach.on || board.open || snap.is_some() || mapping || pad::holding() || mine && pad::touching() { 8 } else { 33 };
             // DualSense присылает 250 отчётов в секунду: разбираем их пачкой, а не просыпаемся на каждый
             MsgWaitForMultipleObjects(None, false, nap, QS_ALLINPUT & !QS_RAWINPUT);
             continue;
@@ -1183,6 +1356,7 @@ unsafe fn run() -> Any<()> {
             pad::release(&mut held);
             away = false;
             desktop = false;
+            desk = false;
             focus.restore();
             before.restore();
             ui.returned();
@@ -1294,10 +1468,24 @@ unsafe fn run() -> Any<()> {
                     }
                 }
                 Cmd::Hush => sound.hush(),
+                Cmd::Quiet => {
+                    quit = std::env::var_os("ORBIT_TEST").is_some() || quiet::open();
+                    if !quit {
+                        ui.note("Не получилось уйти в фон")
+                    }
+                }
                 Cmd::Quit => {
                     quit = true;
                 }
                 Cmd::Music(n) => media.act(n),
+                Cmd::Spot(j) => spot.tell(j),
+                Cmd::Depot(j) => store.tell(j),
+                Cmd::Shop(j) => market.tell(j),
+                Cmd::Site(name, url) => {
+                    if let Some(m) = multi::of(h) {
+                        web::shop(m, &name, &url, ui.p.layout)
+                    }
+                }
                 Cmd::Toast => {
                     let a = steam::Ach {
                         name: "Добро пожаловать на орбиту".into(),
@@ -1374,10 +1562,17 @@ unsafe fn run() -> Any<()> {
                     ui.returned()
                 }
                 Cmd::Install(app) => {
-                    starting = Some(start::Start::new("", false, 0, true));
-                    if !system::open(h, &format!("steam://install/{app}")) {
+                    starting = Some(start::Start::store());
+                    if std::env::var_os("ORBIT_TEST").is_some() || !system::open(h, &format!("steam://install/{app}")) {
                         starting = None;
                         ui.note("Steam не отвечает")
+                    }
+                }
+                Cmd::Epic => {
+                    starting = Some(start::Start::store());
+                    if std::env::var_os("ORBIT_TEST").is_some() || !system::open(h, epic::LIBRARY) {
+                        starting = None;
+                        ui.note("Лаунчер Epic не отвечает")
                     }
                 }
                 Cmd::Roms => {
@@ -1446,6 +1641,7 @@ unsafe fn run() -> Any<()> {
                 }
                 Cmd::Desktop => {
                     desktop = true;
+                    desk = true;
                     away = true;
                     desktop_on(h);
                     if boot::desktop_ready() {
@@ -1481,13 +1677,23 @@ unsafe fn run() -> Any<()> {
                         before.apply(&ui.p.profiles.get(&e.id).cloned().unwrap_or_default());
                     }
                     // список окон запоминается до запуска, чтобы отличить новые
-                    let wait = start::Start::new(&e.id, e.game, e.app, false);
+                    let mut wait = start::Start::new(&e.id, e.game, e.app, false);
+                    wait.solo = ui.p.solo;
                     // лаунчеру разрешается самому выйти вперёд
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
-                    let ok = match &e.emu {
+                    // разрешённая программа открывается с правами администратора без вопроса
+                    let raised = if e.game || e.emu.is_some() || std::env::var_os("ORBIT_TEST").is_some() { None } else { trust::run(&e.id) };
+                    if let Some(p) = &raised {
+                        wait.exe = p.to_string_lossy().to_lowercase()
+                    }
+                    let ok = raised.is_some() || match &e.emu {
                         Some(m) => m.open(h),
                         None if e.remote() => system::open_with(h, &e.id, &look_of(h, &ui)),
-                        None => system::open(h, &e.id),
+                        // сам Steam открывается без своего окна
+                        None => match catalog::steam_root().filter(|_| ui.p.solo && e.id.starts_with("steam://rungameid/") && e.app > 0 && !steam::awake()) {
+                            Some(d) => system::open_with(h, &d.join("steam.exe").to_string_lossy(), &format!("-silent -applaunch {}", e.app)),
+                            None => system::open(h, &e.id),
+                        },
                     };
                     if ok {
                         if e.game {
@@ -1565,12 +1771,19 @@ unsafe fn run() -> Any<()> {
         }
     }
     pad::release(&mut held);
+    pad::release(&mut tack);
+    // картинки кнопок живут в памяти потока: без этого они освобождались бы уже после видеодрайвера
+    caps::clear();
     badge.hide();
     focus.restore();
     before.restore();
     back_to(undo.take());
     map.free();
     let _ = DestroyWindow(h);
+    if renew && home {
+        update::hand_over();
+        leave_now(update::AGAIN)
+    }
     if renew {
         update::guard()
     }
@@ -1702,7 +1915,7 @@ unsafe fn preview(out: &Path) -> Any<()> {
         "ps-game", "ps-system", "ps-strict", "ps-quick", "ps-ask", "ps-library", "running", "task", "ps-run",
         "look", "cups-sheet", "backdrop", "gallery", "own-console", "own-ps-home",
         "left", "keys", "keys-kb", "keys-xbox", "output", "keep", "profile", "game-apps", "stats", "stats-rare", "stats-near", "stats-week", "ps-stats", "ps-output",
-        "extra", "shelves", "advice", "advice-fast", "resume", "launching", "absent", "absent-game", "ps-advice", "ps-absent", "ps-resume", "ps-launching",
+        "extra", "admin", "loads", "put", "shop", "ware", "epic", "music", "tunes", "spotify", "shelves", "advice", "advice-fast", "resume", "launching", "absent", "absent-game", "ps-advice", "ps-absent", "ps-resume", "ps-launching",
         "motes-1", "motes-2", "motes-3", "motes-4", "sides", "disk", "drop", "binds", "profile-keys", "update", "stats-year", "x360", "x360-me", "x360-games", "x360-apps", "x360-music", "x360-set", "x360-deck", "x360-look", "x360-quick", "x360-lib", "x360-more", "x360-game", "ps2", "ps2-cards", "ps2-icons", "ps2-apps", "ps2-save", "ps2-set", "ps2-about", "ps2-look", "ps2-quick", "ps2-more", "ps2-game", "ps3", "ps3-set", "ps3-music", "ps3-apps", "ps3-cups", "ps3-power", "ps3-more", "ps3-quick", "ps3-lib", "ps3-game", "ps3-toasts", "toasts",
     ];
     // «сцена~2048~m900x500@6»: кнопки и мышь после сцены, затем столько кадров движения
@@ -1842,7 +2055,7 @@ unsafe fn preview(out: &Path) -> Any<()> {
         load::save_png(&out.join(format!("{name}.png")), &px, w, h)?;
     }
     // гайды на втором экране: guide-4 стартовая страница, guide-4-site рамка вокруг сайта, guide-4-load ожидание
-    for (look, kind) in (0..6).flat_map(|l| ["", "-site", "-load"].map(|k| (l, k))) {
+    for (look, kind) in (0..6).flat_map(|l| ["", "-site", "-load", "-shop"].map(|k| (l, k))) {
         let name = format!("guide-{look}{kind}");
         if only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == name || x == "guides")) {
             continue;
@@ -1854,7 +2067,7 @@ unsafe fn preview(out: &Path) -> Any<()> {
         let next = steam::Ach { name: "Следующее достижение игры".into(), ..Default::default() };
         let next = ui.known(i).ach.iter().find(|a| !a.done && !a.hidden).cloned().or(Some(next));
         let mon = multi::Mon { w: w as i32, h: h as i32, ..Default::default() };
-        let v = web::View { h: 1, mon, id: e.id.clone(), game: e, next, home: kind.is_empty(), cur: 3, title: "Прохождение на 100% — YouTube".into(), loading: kind == "-load", saved: true };
+        let v = web::View { h: 1, mon, id: e.id.clone(), game: e, next, home: kind.is_empty(), shop: kind == "-shop", cur: 3, title: if kind == "-shop" { "store.steampowered.com" } else { "Прохождение на 100% — YouTube" }.into(), loading: kind == "-load", saved: true };
         let d = side::Data { look, wave: (ui.tone().0, true), ..Default::default() };
         let mut p = side::guide::Guide::default();
         for _ in 0..50 {
@@ -1942,6 +2155,31 @@ unsafe fn preview(out: &Path) -> Any<()> {
     }
     Ok(())
 }
+/// Видно ли второй экран Orbit. used — открыт Orbit, игра или меню поверх неё
+fn shown_beside(home: bool, explorer: bool, desk: bool, program: bool, used: bool) -> bool {
+    if home {
+        // без Проводника на том мониторе была бы чернота; программы ложатся поверх
+        return !explorer || !desk;
+    }
+    used && !desk && !program
+}
+#[test]
+fn second_screen_stays() {
+    // Orbit вместо рабочего стола: уступает только открытому нарочно рабочему столу
+    assert!(shown_beside(true, false, true, true, false) && shown_beside(true, true, false, true, false));
+    assert!(!shown_beside(true, true, true, true, true));
+    // обычный запуск: в чужих программах монитор свободен, в игре и под меню PS нет
+    assert!(shown_beside(false, true, false, false, true));
+    assert!(!shown_beside(false, true, false, false, false) && !shown_beside(false, true, false, true, true));
+}
+/// Завершает программу сразу. Обычный выход выгружал бы видеодрайвер, пока его ещё держат, и падал,
+/// а сторож принимал это за сбой и открывал Orbit заново.
+fn leave_now(code: u32) -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
+    std::process::exit(code as i32)
+}
 /// Сторож режима «вместо рабочего стола»: при сбоях возвращает обычную Windows.
 fn shell() {
     let safe = unsafe {
@@ -1961,7 +2199,12 @@ fn shell() {
         if !fails.is_empty() {
             c.arg("--again");
         }
-        let ok = c.status().is_ok_and(|s| s.success());
+        let end = c.status();
+        if end.as_ref().is_ok_and(|s| s.code() == Some(update::AGAIN as i32)) {
+            fails.clear();
+            continue;
+        }
+        let ok = end.is_ok_and(|s| s.success());
         if ok {
             // пользователь сам закрыл Orbit
             return boot::start_desktop();
@@ -1969,6 +2212,11 @@ fn shell() {
         system::Focus::recover();
         fails.retain(|t| t.elapsed().as_secs() < 90);
         fails.push(Instant::now());
+        // два сбоя подряд сразу после обновления: дело в новой версии
+        if fails.len() == 2 && update::undo() {
+            fails.clear();
+            continue;
+        }
         if fails.len() >= 3 {
             boot::set_shell(false);
             return boot::start_desktop();
@@ -1982,6 +2230,8 @@ fn main() {
         Some("--approve") => return boot::approve_from(args.get(2).map_or("", |s| s)),
         Some("--heat") => return heat::serve(),
         Some("--sensor") => return heat::setup(args.get(2).is_some_and(|a| a == "on")),
+        Some("--trust") => return trust::apply(args.get(2).is_some_and(|a| a == "on"), args.get(3).map_or("", |s| s)),
+        Some("--quiet") => return quiet::serve(),
         Some("--shell") => return shell(),
         #[cfg(feature = "film")]
         Some("--film") => unsafe { film::shoot() }.unwrap_or_else(|e| eprintln!("{e:?}")),
@@ -2001,6 +2251,12 @@ fn main() {
                     p.strict = false;
                     p.parked.clear();
                     p.save()
+                }
+            }
+            // разрешения запускать программы с правами администратора
+            if trust::any() {
+                if let Some(h) = trust::ask(Path::new(""), false) {
+                    unsafe { WaitForSingleObject(h, 20000) };
                 }
             }
             if heat::installed() {
@@ -2031,7 +2287,7 @@ fn main() {
         if lost && !test && args.len() == 1 {
             if let Ok(exe) = std::env::current_exe() {
                 let _ = Command::new(exe).arg("--again").spawn();
-                return;
+                leave_now(0)
             }
         }
         let _ = fs::create_dir_all(dir());
@@ -2041,6 +2297,7 @@ fn main() {
                 MessageBoxW(None, &HSTRING::from(e.to_string()), w!("Orbit"), MB_OK);
             }
         }
-        std::process::exit(1)
+        leave_now(1)
     }
+    leave_now(0)
 }

@@ -152,6 +152,10 @@ impl Sides {
     pub fn any(&self) -> bool {
         !self.v.is_empty()
     }
+    /// Окно второго экрана на этом мониторе
+    pub fn window(&self, gdi: &str) -> Option<isize> {
+        self.v.iter().find(|o| o.mon.gdi == gdi).map(|o| o.h.0 as isize)
+    }
     pub fn wants(&self, mode: usize) -> bool {
         self.v.iter().any(|o| o.mode == mode)
     }

@@ -37,6 +37,7 @@ pub enum Hand {
     /// Открыть выбранную ссылку
     Open,
     Back,
+    Again,
     Zoom(i32),
 }
 enum Cmd {
@@ -74,6 +75,8 @@ struct Shared {
     look: usize,
     /// На экране стартовая страница; раздел; сайт ещё открывается
     home: bool,
+    /// Страница магазина на основном экране: без разделов и без памяти о страницах
+    shop: bool,
     cur: usize,
     loading: bool,
     mouse: Vec<(f32, f32, bool)>,
@@ -81,6 +84,8 @@ struct Shared {
     /// Просят геймпад и просят клавиатуру
     want: bool,
     typing: bool,
+    /// На сайте магазина нажали «Установить»
+    call: Option<Call>,
     saved: Option<Saved>,
 }
 static NOW: Mutex<Option<Shared>> = Mutex::new(None);
@@ -121,7 +126,7 @@ pub fn spot(h: isize) -> Option<Mon> {
     let mine = multi::of(HWND(h as _)).map(|m| m.gdi);
     multi::all().into_iter().find(|m| Some(&m.gdi) != mine.as_ref())
 }
-fn enc(s: &str) -> String {
+pub fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 /// Значки ™ и ® только мешают поиску
@@ -160,6 +165,7 @@ pub struct View {
     /// Следующее достижение игры
     pub next: Option<Ach>,
     pub home: bool,
+    pub shop: bool,
     pub cur: usize,
     pub title: String,
     pub loading: bool,
@@ -169,7 +175,7 @@ pub fn view() -> Option<View> {
     let mut v = with(|s| {
         s.to.as_ref()?;
         let (e, i) = s.game.as_ref()?;
-        Some(View { h: s.h, mon: s.mon.clone()?, id: e.id.clone(), game: e.clone(), next: next(i).cloned(), home: s.home, cur: s.cur, title: s.title.clone(), loading: s.loading, saved: false })
+        Some(View { h: s.h, mon: s.mon.clone()?, id: e.id.clone(), game: e.clone(), next: next(i).cloned(), home: s.home, shop: s.shop, cur: s.cur, title: s.title.clone(), loading: s.loading, saved: false })
     })?;
     v.saved = saved(&v.id);
     Some(v)
@@ -199,9 +205,25 @@ fn next(i: &Info) -> Option<&Ach> {
 }
 /// Открывает на мониторе m страницу n об игре; None — стартовую
 pub fn show(m: Mon, n: Option<usize>, e: &Entry, info: &Info, look: usize) {
-    if with(|s| s.to.is_some() && (s.mon.as_ref() != Some(&m) || s.look != look)) {
+    if with(|s| s.to.is_some() && (s.shop || s.mon.as_ref() != Some(&m) || s.look != look)) {
         close()
     }
+    begin(m, e, info, look);
+    match n {
+        Some(n) => go(n),
+        None => home(),
+    }
+}
+/// Страница магазина на мониторе меню. Адрес виден наверху, вход и оплата — дело человека.
+pub fn shop(m: Mon, name: &str, url: &str, look: usize) {
+    close();
+    begin(m, &Entry { name: name.into(), ..Default::default() }, &Info::default(), look);
+    with(|s| (s.shop, s.home, s.loading) = (true, false, true));
+    // проверки открывают свою страницу вместо настоящей
+    let url = std::env::var("ORBIT_WEB").map_or_else(|_| url.to_string(), |s| format!("{s}/site"));
+    say(Cmd::Go { id: String::new(), url })
+}
+fn begin(m: Mon, e: &Entry, info: &Info, look: usize) {
     let fresh = with(|s| {
         (s.want, s.typing, s.look) = (true, false, look);
         s.game = Some((e.clone(), info.clone()));
@@ -211,30 +233,35 @@ pub fn show(m: Mon, n: Option<usize>, e: &Entry, info: &Info, look: usize) {
         let (tx, rx) = channel();
         s.turn += 1;
         (s.to, s.mon, s.ready, s.h, s.fail) = (Some(tx), Some(m.clone()), false, 0, None);
-        (s.home, s.cur, s.loading) = (true, 0, false);
+        (s.home, s.shop, s.cur, s.loading) = (true, false, 0, false);
         s.title.clear();
         s.mouse.clear();
         s.prev = unsafe { GetForegroundWindow().0 as isize };
         Some((rx, s.turn))
     });
-    if let Some((rx, turn)) = fresh {
-        std::thread::spawn(move || {
-            let bad = unsafe { live(m, rx, turn, look) }.is_err();
-            with(|s| {
-                // за это время могло открыться новое окно
-                if s.turn == turn {
-                    (s.to, s.mon, s.ready, s.h) = (None, None, false, 0);
-                    if bad {
-                        s.fail = Some("В Windows нет компонента WebView2 или он не запустился")
-                    }
+    let Some((rx, turn)) = fresh else { return };
+    std::thread::spawn(move || {
+        let bad = unsafe { live(m, rx, turn, look) }.is_err();
+        with(|s| {
+            // за это время могло открыться новое окно
+            if s.turn == turn {
+                (s.to, s.mon, s.ready, s.h) = (None, None, false, 0);
+                if bad {
+                    s.fail = Some("В Windows нет компонента WebView2 или он не запустился")
                 }
-            })
-        });
-    }
-    match n {
-        Some(n) => go(n),
-        None => home(),
-    }
+            }
+        })
+    });
+}
+/// Настоящий сайт страницы; незащищённый виден по http
+fn site(u: &str) -> String {
+    let (head, rest) = match u.strip_prefix("https://") {
+        Some(r) => ("", r),
+        None => ("http://", u.strip_prefix("http://").unwrap_or_default()),
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    if host.is_empty() { String::new() } else { format!("{head}{host}") }
 }
 /// Открывает раздел n об игре, которая уже выбрана
 pub fn go(n: usize) {
@@ -249,11 +276,19 @@ pub fn go(n: usize) {
     say(Cmd::Go { id: e.id, url })
 }
 pub fn home() {
+    // у магазина нет стартовой страницы: дальше назад только Orbit
+    if with(|s| s.shop && s.to.is_some()) {
+        return close();
+    }
     with(|s| (s.home, s.loading) = (true, false));
     say(Cmd::Home)
 }
 /// Следующий или предыдущий раздел
 pub fn turn(d: i32) {
+    if with(|s| s.shop) {
+        // разделов у магазина нет
+        return hand(Hand::Again);
+    }
     let n = with(|s| s.cur) as i32;
     go(if (1..=5).contains(&n) { (n - 1 + d).rem_euclid(5) + 1 } else if d > 0 { 1 } else { 5 } as usize)
 }
@@ -268,6 +303,35 @@ fn say(c: Cmd) {
 /// Монитор, где открыта страница
 pub fn screen() -> Option<Mon> {
     with(|s| s.mon.clone())
+}
+/// Что просит сайт магазина у своего лаунчера
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Call {
+    /// Поставить или запустить игру Steam
+    Steam(u32),
+    Epic,
+}
+/// Ссылка лаунчеру. Браузер сам показал бы вопрос, на который с геймпада не ответить
+fn call(u: &str) -> Option<Call> {
+    let u = u.to_ascii_lowercase();
+    if u.starts_with("com.epicgames.launcher:") {
+        return Some(Call::Epic);
+    }
+    let mut p = u.strip_prefix("steam://")?.split(['/', '?']);
+    let ("install" | "run" | "rungameid") = p.next()? else { return None };
+    p.next()?.parse().ok().filter(|n| *n > 0).map(Call::Steam)
+}
+/// true — ссылка принята, браузеру открывать её не нужно
+fn heed(u: &str) -> bool {
+    with(|s| {
+        let c = call(u).filter(|_| s.shop);
+        s.call = c.or(s.call.take());
+        c.is_some()
+    })
+}
+/// Просьба сайта; сама она ничего не ставит, человек ещё выбирает в меню
+pub fn called() -> Option<Call> {
+    with(|s| s.call.take())
 }
 /// Страницу только что открыли: геймпад должен перейти к ней
 pub fn wanted() -> bool {
@@ -392,7 +456,7 @@ impl Pilot {
                 self.at = ((m.x + m.w / 2) as f32, (m.y + m.h / 2) as f32);
                 let _ = SetCursorPos(self.at.0 as i32, self.at.1 as i32);
             }
-            // мышь тоже могла сдвинуть курсор
+            // мышь и тачпад тоже могли сдвинуть курсор
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             if (p.x - self.at.0 as i32).abs() + (p.y - self.at.1 as i32).abs() > 2 {
@@ -424,8 +488,11 @@ impl Pilot {
         match hit {
             _ if hit & pad::B != 0 => hand(Hand::Back),
             _ if hit & pad::X != 0 => {
-                say(Cmd::Find(true));
-                self.seek(ms)
+                let shop = with(|s| s.shop);
+                say(Cmd::Find(!shop));
+                if !shop {
+                    self.seek(ms)
+                }
             }
             _ if hit & pad::Y != 0 => out.push(Ask::Type),
             _ if hit & 1024 != 0 => hand(Hand::Scroll(-1)),
@@ -447,7 +514,7 @@ impl Pilot {
     }
 }
 /// Куда ушёл курсор за dt секунд; за край монитора он не выходит
-fn glide(at: (f32, f32), stick: (f32, f32), dt: f32, m: &Mon) -> (f32, f32) {
+pub fn glide(at: (f32, f32), stick: (f32, f32), dt: f32, m: &Mon) -> (f32, f32) {
     let v = |a: f32| a.signum() * ((a.abs() - 0.14).max(0.) / 0.86).powf(1.8) * 1500. * m.h as f32 / 1080. * dt;
     let (x, y) = (v(stick.0), v(stick.1));
     if x == 0. && y == 0. {
@@ -484,7 +551,7 @@ unsafe trait IWeb: IUnknown {
     fn Source(&self, v: *mut PWSTR) -> R0;
     fn Navigate(&self, u: PCWSTR) -> R0;
     fn NavigateToString(&self, s: PCWSTR) -> R0;
-    fn a4(&self) -> R0;
+    fn AddStarting(&self, h: Raw, t: *mut i64) -> R0;
     fn a5(&self) -> R0;
     fn a6(&self) -> R0;
     fn a7(&self) -> R0;
@@ -589,6 +656,19 @@ unsafe trait ICtlDone: IUnknown {
 unsafe trait INewDone: IUnknown {
     fn Invoke(&self, w: Ref<'_, IWeb>, a: Ref<'_, INewArgs>) -> R0;
 }
+#[interface("5b495469-e119-438a-9b18-7604f25f2e49")]
+unsafe trait IGoArgs: IUnknown {
+    fn Uri(&self, v: *mut PWSTR) -> R0;
+    fn g1(&self) -> R0;
+    fn g2(&self) -> R0;
+    fn g3(&self) -> R0;
+    fn g4(&self) -> R0;
+    fn SetCancel(&self, v: BOOL) -> R0;
+}
+#[interface("9adbe429-f36d-432b-9ddc-f8881fbd76e3")]
+unsafe trait IGoDone: IUnknown {
+    fn Invoke(&self, w: Ref<'_, IWeb>, a: Ref<'_, IGoArgs>) -> R0;
+}
 #[interface("49511172-cc67-4bca-9923-137112f4c4cc")]
 unsafe trait IScriptDone: IUnknown {
     fn Invoke(&self, e: HRESULT, json: PCWSTR) -> R0;
@@ -639,6 +719,8 @@ impl ICtlDone_Impl for CtlDone_Impl {
         let mut token = 0;
         let done: INewDone = NewDone.into();
         let _ = w.AddNewWindow(done.as_raw(), &mut token);
+        let go: IGoDone = GoDone.into();
+        let _ = w.AddStarting(go.as_raw(), &mut token);
         let (b, z, url) = page(|p| {
             (p.ctl, p.web) = (Some(c.clone()), Some(w.clone()));
             (p.area(), p.zoom, p.url.clone())
@@ -652,6 +734,20 @@ impl ICtlDone_Impl for CtlDone_Impl {
         S_OK
     }
 }
+/// Ссылки на лаунчер забирает Orbit
+#[implement(IGoDone)]
+struct GoDone;
+impl IGoDone_Impl for GoDone_Impl {
+    unsafe fn Invoke(&self, _: Ref<'_, IWeb>, a: Ref<'_, IGoArgs>) -> R0 {
+        if let Some(a) = a.as_ref() {
+            let mut u = PWSTR::null();
+            if a.Uri(&mut u).is_ok() && heed(&take(u)) {
+                let _ = a.SetCancel(true.into());
+            }
+        }
+        S_OK
+    }
+}
 /// Ссылки «в новом окне» открываются здесь же
 #[implement(INewDone)]
 struct NewDone;
@@ -662,7 +758,7 @@ impl INewDone_Impl for NewDone_Impl {
             let _ = a.SetHandled(true.into());
             if a.Uri(&mut u).is_ok() {
                 let s = take(u);
-                if s.starts_with("https://") || s.starts_with("http://") {
+                if !heed(&s) && (s.starts_with("https://") || s.starts_with("http://")) {
                     let _ = w.Navigate(PCWSTR(HSTRING::from(s).as_ptr()));
                 }
             }
@@ -905,6 +1001,9 @@ unsafe fn act(h: Hand) {
                 home()
             }
         }
+        Hand::Again => {
+            let _ = w.Reload();
+        }
         Hand::Zoom(d) => {
             let z = page(|p| {
                 p.zoom = (p.zoom + d as f64 * 0.15).clamp(0.5, 3.);
@@ -936,7 +1035,10 @@ unsafe fn note() {
     let (mut u, mut t) = (PWSTR::null(), PWSTR::null());
     let _ = w.Source(&mut u);
     let _ = w.Title(&mut t);
-    let (u, t) = (take(u), take(t));
+    let (u, mut t) = (take(u), take(t));
+    if with(|s| s.shop) {
+        t = site(&u)
+    }
     let (new, id, done) = page(|p| {
         let new = p.title != t;
         p.title = t.clone();
@@ -1015,6 +1117,91 @@ mod tests {
             at = glide(at, (-1., -1.), 0.016, &m)
         }
         assert!(at.0 >= 2560. && at.1 >= 363., "{at:?}")
+    }
+    /// Настоящий магазин в окне Orbit; запускать на невидимом рабочем столе
+    fn visit(url: &str, host: &str) {
+        shop(Mon { w: 1920, h: 1080, ..Default::default() }, "Проверка", url, 2);
+        let t = std::time::Instant::now();
+        while t.elapsed().as_secs() < 25 && view().is_none_or(|v| v.loading || v.title.is_empty()) {
+            std::thread::sleep(std::time::Duration::from_millis(100))
+        }
+        let v = view().expect("окно закрылось");
+        println!("{} за {:?}, загрузка {}", v.title, t.elapsed(), v.loading);
+        assert!(v.shop && !v.home && !v.loading && v.title == host);
+        dressed();
+        std::thread::sleep(std::time::Duration::from_secs(12));
+        // у первой страницы назад только Orbit
+        for _ in 0..4 {
+            hand(Hand::Back);
+            std::thread::sleep(std::time::Duration::from_secs(1))
+        }
+        assert!(!open() && trouble().is_none());
+        assert!(!file().exists(), "страницы магазина не запоминаются")
+    }
+    #[test]
+    #[ignore]
+    fn steam_live() {
+        visit(&crate::shop::address(367520), "store.steampowered.com")
+    }
+    #[test]
+    #[ignore]
+    fn epic_live() {
+        visit(crate::epic::SITES[0], "store.epicgames.com")
+    }
+    /// Любая страница магазина: ORBIT_VISIT=адрес
+    #[test]
+    #[ignore]
+    fn any_live() {
+        let u = std::env::var("ORBIT_VISIT").unwrap();
+        visit(&u, &site(&u))
+    }
+    #[test]
+    #[ignore]
+    fn epic_free_live() {
+        visit(crate::epic::SITES[1], "store.epicgames.com")
+    }
+    #[test]
+    fn install_links_come_to_orbit() {
+        assert_eq!(call("steam://install/570"), Some(Call::Steam(570)));
+        assert_eq!(call("steam://run/570//-x/"), Some(Call::Steam(570)));
+        assert_eq!(call("STEAM://rungameid/570?a"), Some(Call::Steam(570)));
+        assert_eq!(call("com.epicgames.launcher://apps/x?action=install"), Some(Call::Epic));
+        for u in ["steam://store/570", "steam://install/x", "steam://install/0", "steam://run/99999999999", "steam://uninstall/570", "https://a.b/steam://install/5", ""] {
+            assert_eq!(call(u), None, "{u}")
+        }
+    }
+    /// Нажатие «Установить» на странице внутри настоящего браузера
+    #[test]
+    #[ignore]
+    fn install_link_live() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut c = c;
+                let _ = c.read(&mut [0; 4096]);
+                let b = "<title>t</title><a href='steam://install/570'>x</a><script>setTimeout(()=>document.querySelector('a').click(),1500)</script>";
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
+            }
+        });
+        shop(Mon { w: 1920, h: 1080, ..Default::default() }, "Проверка", &format!("http://{at}/"), 2);
+        let t = std::time::Instant::now();
+        let mut got = None;
+        while got.is_none() && t.elapsed().as_secs() < 20 {
+            got = called();
+            std::thread::sleep(std::time::Duration::from_millis(50))
+        }
+        close();
+        assert_eq!(got, Some(Call::Steam(570)));
+        println!("ссылка пришла за {:?}", t.elapsed())
+    }
+    #[test]
+    fn shop_shows_the_real_site() {
+        assert_eq!(site("https://store.steampowered.com/app/7/?l=russian"), "store.steampowered.com");
+        assert_eq!(site("https://store.steampowered.com@evil.org/a"), "evil.org");
+        assert_eq!(site("http://evil.org?x"), "http://evil.org");
+        assert_eq!(site("about:blank"), "")
     }
     #[test]
     fn addresses_are_clean() {

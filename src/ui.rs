@@ -3,6 +3,8 @@ use crate::{advice, boot, caps::{self, KEYS, PADS}, catalog::*, clip::{self, Cli
 pub mod case;
 pub mod metro;
 pub mod ps2;
+mod dress;
+mod market;
 mod themed;
 pub mod xmb;
 mod year;
@@ -55,6 +57,22 @@ pub enum Sheet {
     ShotAsk(usize),
     /// Снимки, показатели, кнопка PS
     Extra,
+    /// Программы с правами администратора без вопроса
+    Admin,
+    /// Что качает Steam; одна загрузка; куда ставить игру
+    Loads,
+    Load(u32),
+    Put(usize),
+    /// Поставить игру, которой нет в списке покупок
+    Get(u32),
+    /// Магазин Steam и страница игры в нём
+    Shop,
+    Ware(u32),
+    /// Магазин и игры Epic
+    Epic,
+    /// Музыка и подключение Spotify
+    Music,
+    Spotify,
     /// Вид уведомлений
     Toasts,
     /// Что показывать на остальных мониторах
@@ -99,6 +117,40 @@ pub enum Act {
     RomsOff(String),
     /// Вставить имя (false) или ключ RetroAchievements
     Paste(bool),
+    /// Пауза, следующая, предыдущая
+    Song(usize),
+    /// Включить плейлист по номеру
+    Tune(usize),
+    /// Поиск музыки
+    Tunes,
+    /// Поставить игру Steam в выбранную папку; через окно самого Steam
+    SetUp(usize, usize),
+    PutSteam(usize),
+    /// Отдать установку самому Steam
+    Fetch(u32),
+    /// Отменить установку
+    Undo(u32),
+    /// Приостановить загрузки или продолжить
+    Flow(bool),
+    /// Библиотека сразу на папке «Не установлены»
+    Absent,
+    /// Магазин: полка, поиск, игра, снимок, страница Steam, перечитать покупки
+    Rack(usize),
+    Seek,
+    Ware(u32),
+    Peek(usize),
+    Buy(u32),
+    Paid,
+    /// Страница сайта Epic по номеру; установка через окно лаунчера: какую игру искать
+    EpicSite(usize),
+    EpicPut(Option<usize>),
+    /// Разрешить программе права администратора или забрать
+    Admin(usize),
+    /// Адрес возврата, Client ID, вход и выход из Spotify
+    SpotCopy,
+    SpotPaste,
+    SpotIn,
+    SpotOut,
     ToastTest,
     Awake(String),
     Boot(usize),
@@ -121,6 +173,8 @@ pub enum Act {
     GameAt(usize, usize),
     Desktop,
     Quit,
+    /// Закрыть меню, но остаться в фоне
+    Quiet,
     Power(usize),
     Refresh,
     Add,
@@ -184,6 +238,13 @@ pub enum Act {
 /// Действия, которые выполняет главное окно
 pub enum Cmd {
     Music(usize),
+    Spot(crate::spotify::Job),
+    Depot(crate::depot::Job),
+    Shop(crate::shop::Job),
+    /// Открыть сайт магазина внутри Orbit: название и адрес
+    Site(String, String),
+    /// Открыть библиотеку лаунчера Epic
+    Epic,
     Launch(usize),
     /// Больше не ждать запуска
     Unwait,
@@ -191,6 +252,8 @@ pub enum Cmd {
     Install(u32),
     Desktop,
     Quit,
+    /// Закрыть меню, но остаться в фоне
+    Quiet,
     Power(usize),
     Reload,
     Add,
@@ -391,6 +454,24 @@ pub struct Ui {
     apps: Vec<Group>,
     svc: Vec<services::Item>,
     query: String,
+    /// Поиск открыт для музыки, а не для игр
+    tune: bool,
+    /// Поиск открыт для магазина Steam
+    seek: bool,
+    pub shop: crate::shop::State,
+    rack: usize,
+    racked: Spring,
+    peek: usize,
+    pub spot: crate::spotify::State,
+    /// Чем занят Steam по просьбе Orbit; папки для игр и свободное место
+    pub depot: crate::depot::State,
+    places: Vec<(PathBuf, u64)>,
+    /// Программы, которые просят права администратора; None — ещё ищем
+    progs: Option<Vec<crate::trust::Prog>>,
+    progs_rx: Option<std::sync::mpsc::Receiver<Vec<crate::trust::Prog>>>,
+    /// Кому сейчас меняют разрешение
+    prog_ask: Option<(std::path::PathBuf, bool)>,
+    client: String,
     ki: usize,
     picking: bool,
     ru: bool,
@@ -680,6 +761,19 @@ impl Ui {
             apps: vec![],
             svc: vec![],
             query: String::new(),
+            tune: false,
+            seek: false,
+            shop: Default::default(),
+            rack: 0,
+            racked: Spring::at(0.),
+            peek: 0,
+            spot: Default::default(),
+            depot: Default::default(),
+            places: vec![],
+            progs: None,
+            progs_rx: None,
+            prog_ask: None,
+            client: String::new(),
             ki: 10,
             picking: false,
             ru: true,
@@ -793,15 +887,10 @@ impl Ui {
     /// Дописывает в конец купленные, но не установленные игры: номера остальных не меняются
     pub fn add_absent(&mut self, v: Vec<Entry>) {
         let n = self.lib.iter().position(|e| e.absent).unwrap_or(self.lib.len());
-        if self.game.is_some_and(|g| g >= n) {
-            self.game = None;
-            self.page.set(0.)
-        }
-        if self.stack.iter().any(|s| matches!(s.0, Sheet::More(i) | Sheet::Drop(i) | Sheet::Binds(i) | Sheet::Shelves(i) | Sheet::Advice(i) if i >= n)) {
-            self.close_all()
-        }
+        let old: Vec<String> = self.lib.iter().map(|e| e.id.clone()).collect();
         self.lib.truncate(n);
-        self.lib.extend(v.into_iter().filter(|e| !self.lib[..n].iter().any(|x| x.app == e.app)).collect::<Vec<_>>());
+        self.lib.extend(v.into_iter().filter(|e| !self.lib[..n].iter().any(|x| x.id == e.id || e.app > 0 && x.app == e.app)).collect::<Vec<_>>());
+        self.relink(&old);
         if self.tab == 2 {
             let at = self.pos;
             self.filter_tab(2);
@@ -898,15 +987,18 @@ impl Ui {
     }
     pub fn set_lib(&mut self, lib: Vec<Entry>) {
         let keep = self.item().map(|e| e.id.clone());
+        // купленные, но не установленные остаются на месте, пока их список не прочитан заново
+        let old: Vec<String> = self.lib.iter().map(|e| e.id.clone()).collect();
+        let none: Vec<Entry> = std::mem::take(&mut self.lib).into_iter().filter(|e| e.absent && !lib.iter().any(|x| x.id == e.id || e.app > 0 && x.app == e.app)).collect();
         self.lib = lib;
+        self.lib.extend(none);
         self.run.clear();
         self.steam = Steam::open();
         self.drop_pics();
         self.info.clear();
         self.last = None;
         self.offer = false;
-        self.game = None;
-        self.page.set(0.);
+        self.relink(&old);
         self.filter_tab(self.tab);
         self.fill();
         if let Some(k) = keep {
@@ -954,6 +1046,145 @@ impl Ui {
         self.sync_log();
         self.sum = None;
         self.clip = None;
+    }
+    fn pop_to_loads(&mut self) {
+        self.close_all();
+        self.open(Sheet::Loads)
+    }
+    /// Установка игры Epic: её делает только собственный лаунчер
+    pub fn epic_put(&mut self, i: Option<usize>) {
+        if !self.preview && !crate::epic::installed() {
+            return self.note("Лаунчер Epic не установлен. Его можно скачать на сайте Epic");
+        }
+        let name = i.and_then(|i| self.lib.get(i)).map(|e| e.name.clone());
+        self.cmds.push(Cmd::Epic);
+        self.note(name.map_or("Открываю библиотеку Epic…".into(), |n| format!("Открываю Epic. Найдите там «{n}» и нажмите «Установить»")))
+    }
+    /// На сайте Steam нажали «Установить» или «Играть»
+    pub fn fetch(&mut self, app: u32) {
+        self.close_all();
+        self.sound(1);
+        match self.lib.iter().position(|e| e.app == app && e.emu.is_none()) {
+            Some(i) if self.lib[i].absent => self.act(Act::Launch(i), 1),
+            Some(i) => self.act(Act::Game(i), 1),
+            None => self.open(Sheet::Get(app)),
+        }
+    }
+    /// Номера игр поменялись: открытые страницы остаются со своими играми
+    fn relink(&mut self, old: &[String]) {
+        let now = |i: usize| old.get(i).and_then(|id| self.lib.iter().position(|e| e.id == *id));
+        let mut lost = false;
+        let mut v = self.stack.clone();
+        for (s, _) in &mut v {
+            use Sheet::*;
+            let mut to = |i: usize, f: fn(usize) -> Sheet| match now(i) {
+                Some(n) => f(n),
+                None => {
+                    lost = true;
+                    f(i)
+                }
+            };
+            *s = match *s {
+                More(i) => to(i, More),
+                Guides(i) => to(i, Guides),
+                Gallery(Pick::Game(i)) => to(i, |n| Gallery(Pick::Game(n))),
+                Profile(i) => to(i, Profile),
+                GameApps(i) => to(i, GameApps),
+                Shelves(i) => to(i, Shelves),
+                Advice(i) => to(i, Advice),
+                Resume(i) => to(i, Resume),
+                Put(i) => to(i, Put),
+                Drop(i) => to(i, Drop),
+                Binds(i) => to(i, Binds),
+                x => x,
+            }
+        }
+        let (game, last) = (self.game.and_then(now), now(self.last_game));
+        if lost {
+            self.close_all()
+        } else {
+            self.stack = v
+        }
+        if self.game.is_some() && game.is_none() {
+            self.page.set(0.)
+        }
+        if game.is_some() {
+            (self.gz, self.gi, self.sel) = (0, 0, 0);
+            self.gscroll.set(0.)
+        }
+        (self.game, self.last_game) = (game, last.unwrap_or(0))
+    }
+    /// Steam перезапускается на каждую просьбу, поэтому они идут по одной
+    fn ask_steam(&mut self, j: crate::depot::Job, say: &str) {
+        self.sound(1);
+        if self.depot.busy {
+            return self.note("Steam ещё занят прошлой просьбой");
+        }
+        if !self.preview {
+            self.depot = crate::depot::State { busy: true, say: say.into() };
+            self.cmds.push(Cmd::Depot(j))
+        }
+        self.note(say.to_string())
+    }
+    /// Страницы с выдуманными данными для снимков
+    fn sample(&mut self, name: &str, best: usize) {
+        match name {
+            "loads" => {
+                self.loads = vec![Loading { app: 1, name: "Hollow Knight".into(), got: 3 << 30, all: 7 << 30, ..Default::default() }];
+                self.open(Sheet::Loads)
+            }
+            "put" => self.open(Sheet::Put(best)),
+            // Steam промолчал об игре, а сверху — сообщение
+            "blank" => {
+                self.sample_shop(true);
+                (self.shop.page, self.shop.say) = (None, "Steam не ответил. Проверьте интернет".into());
+                self.note("Открываю установку в Steam…")
+            }
+            "get" => {
+                self.sample_shop(true);
+                self.open(Sheet::Get(900_000_000))
+            }
+            "shop" | "ware" => self.sample_shop(name == "ware"),
+            "epic" => {
+                if !self.lib.iter().any(|e| e.absent) {
+                    self.add_absent(absent())
+                }
+                self.open(Sheet::Epic)
+            }
+            "admin" => {
+                let a = |s: &str, on, bad| crate::trust::Prog { name: s.into(), exe: "x".into(), on, bad };
+                self.progs = Some(vec![a("CPU-Z", true, None), a("Thunder Master", false, None), a("Старая программа", false, Some("Нельзя: «settings.ini» может изменить любая программа".into()))]);
+                self.open(Sheet::Admin)
+            }
+            _ => {}
+        }
+    }
+    /// Список собирается в стороне: ярлыков бывает много
+    fn find_progs(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lib: Vec<Entry> = self.lib.iter().filter(|e| !e.game && !e.absent).cloned().collect();
+        std::thread::spawn(move || tx.send(crate::trust::scan(&lib)));
+        self.progs_rx = Some(rx)
+    }
+    fn admin_flip(&mut self, n: usize) {
+        self.sound(1);
+        let Some(a) = self.progs.as_ref().and_then(|l| l.get(n)).cloned() else { return };
+        if self.prog_ask.is_some() {
+            return self.note("Сначала ответьте на прошлый вопрос Windows");
+        }
+        if let Some(why) = a.bad.filter(|_| !a.on) {
+            return self.note(why);
+        }
+        if self.preview {
+            return;
+        }
+        match crate::trust::ask(&a.exe, !a.on) {
+            Some(h) => {
+                self.prog_ask = Some((a.exe, !a.on));
+                self.cmds.push(Cmd::Elevated(h))
+            }
+            None => self.note("Windows не получила разрешения. Всё осталось как было"),
+        }
     }
     /// Включает температуру процессора. Права спрашиваются, только если датчик ещё не поставлен.
     fn heat_flip(&mut self) {
@@ -1094,6 +1325,16 @@ impl Ui {
     pub fn elevated_done(&mut self) {
         if std::mem::take(&mut self.heat_ask) {
             return if crate::heat::installed() { self.heat_on() } else { self.note("Не удалось поставить датчик температуры") };
+        }
+        if let Some((exe, on)) = self.prog_ask.take() {
+            let l = crate::trust::scan(&self.lib);
+            let now = l.iter().any(|p| p.exe == exe && p.on);
+            self.progs = Some(l);
+            return self.note(match (now == on, on) {
+                (true, true) => "Готово. Программа откроется без вопроса",
+                (true, _) => "Разрешение убрано",
+                _ => "Не получилось. Разрешения остались прежними",
+            });
         }
         self.boot_refresh();
         self.svc = services::items(&mut services::Real);
@@ -1434,6 +1675,10 @@ impl Ui {
                 row('\u{E74F}', "Без звука", "", Switch(self.st.mute), Act::Mute),
                 row('\u{E7F4}', "Экран и звук", "", Nav, Act::Open(Sheet::Output)),
                 sounds(),
+                row('\u{E7BF}', "Магазин Steam", "Скидки, новинки, поиск и покупка", Nav, Act::Open(Sheet::Shop)),
+                row('\u{E7BF}', "Epic Games", "Магазин, бесплатные игры недели и установка", Nav, Act::Open(Sheet::Epic)),
+                row('\u{E896}', "Загрузки", "Установка игр Steam без его окон", if self.loads.is_empty() { Nav } else { val(&self.loads.len().to_string()) }, Act::Open(Sheet::Loads)),
+                row('\u{E8D6}', "Музыка", if self.spot.linked { "Плейлисты и поиск Spotify" } else { "Пауза, песни, подключение Spotify" }, Nav, Act::Open(Sheet::Music)),
                 row('\u{E701}', "Сеть", "", val(self.st.net), Act::Link("ms-settings:network")),
                 row('\u{E702}', "Bluetooth", "", val(self.st.bt), Act::Link("ms-settings:bluetooth")),
                 mode(),
@@ -1474,7 +1719,8 @@ impl Ui {
                 row('\u{EA18}', "Только Windows, антивирус и вентиляторы", if p.strict { "Включено: сторонние службы не запускаются" } else { "Отключить сторонние службы и обновления" }, Nav, Act::Open(Sheet::Strict)),
                 mode(),
                 row('\u{E71D}', "Фоновые программы", "Что можно приостанавливать во время игры", Nav, Act::Open(Sheet::Apps)),
-                row('\u{E722}', "Снимки, видео, FPS и кнопка PS", "Последний кадр игры, показатели, меню Steam", Nav, Act::Open(Sheet::Extra)),
+                row('\u{E7EF}', "Права администратора", "Какие программы открывать без вопроса Windows", Nav, Act::Open(Sheet::Admin)),
+                row('\u{E722}', "Геймпад, окна, снимки и FPS", "Тачпад, «Только Orbit», показатели, меню Steam", Nav, Act::Open(Sheet::Extra)),
                 row('\u{EA8F}', "Уведомления", format!("Как на {}: место, размер, цвет и звук", skin::SKINS[p.skin.min(7)]), Nav, Act::Open(Sheet::Toasts)),
                 row('\u{E790}', "Оформление", "", Nav, Act::Open(Sheet::Look)),
                 row('\u{E7F4}', "Экран и звук", "Главный монитор, вывод звука, телевизор", Nav, Act::Open(Sheet::Output)),
@@ -1484,6 +1730,7 @@ impl Ui {
                 row('\u{E710}', "Добавить программу или игру", "Файл .exe или ярлык", Nav, Act::Add),
                 row('\u{E72C}', "Обновить библиотеку", "", Nav, Act::Refresh),
                 row('\u{E7F4}', "Рабочий стол", "Стик двигает курсор", Nav, Act::Desktop),
+                row('\u{E73F}', "Свернуть Orbit в фон", "Кнопка PS вернёт меню, лишние программы работают экономно", Nav, Act::Quiet),
                 row('\u{E711}', "Закрыть Orbit", "", Nav, Act::Quit),
             ],
             Sheet::Disk => {
@@ -1499,7 +1746,7 @@ impl Ui {
                 let mut v = vec![row('\u{E72B}', "Оставить", "", Nav, Act::Back), row('\u{E7FC}', "Страница игры", "", Nav, Act::Game(i))];
                 v.push(if e.app > 0 {
                     let n = self.room.as_ref().and_then(|m| m.games.get(&e.id)).map_or(String::new(), |b| format!("Освободится {}. ", crate::disk::size(*b)));
-                    row('\u{E74D}', "Удалить через Steam", n + "Steam спросит ещё раз в своём окне", Nav, Act::Drop(i))
+                    row('\u{E74D}', "Удалить", n + "Вся папка игры, вместе с модами. Вернуть её нельзя", Nav, Act::Drop(i))
                 } else {
                     row('\u{E74D}', "Открыть список программ Windows", "Эту игру ставил не Steam, удалить её можно там", Nav, Act::Link("ms-settings:appsfeatures"))
                 });
@@ -1555,7 +1802,103 @@ impl Ui {
                 }
                 v
             }
+            Sheet::Loads => {
+                let mut v = vec![];
+                if self.depot.busy {
+                    v.push(row('\u{E823}', &self.depot.say, "Это займёт до минуты", Nav, Act::None))
+                }
+                for l in &self.loads {
+                    let sub = if l.all > 0 { format!("{} из {}", crate::disk::size(l.got), crate::disk::size(l.all)) } else { "Steam готовит загрузку".into() };
+                    v.push(row('\u{E896}', &l.name, sub, val(&format!("{:.0}%", l.share() * 100.)), Act::Open(Sheet::Load(l.app))))
+                }
+                if !self.loads.is_empty() {
+                    v.push(if self.preview || crate::steam::awake() {
+                        row('\u{E769}', "Приостановить", "Steam закроется, скачанное сохранится", Nav, Act::Flow(false))
+                    } else {
+                        row('\u{E768}', "Продолжить", "Steam откроется в фоне", Nav, Act::Flow(true))
+                    })
+                }
+                let n = self.lib.iter().filter(|e| e.absent).count();
+                v.push(row('\u{E71D}', "Поставить игру", "Купленные игры, которых нет на диске", val(&n.to_string()), Act::Absent));
+                v.push(row('\u{E7BF}', "Магазин Steam", "Скидки, новинки, поиск и покупка", Nav, Act::Open(Sheet::Shop)));
+                v.push(row('\u{EDA2}', "Место на диске", "Сколько занимают игры и удаление", Nav, Act::Open(Sheet::Disk)));
+                v
+            }
+            Sheet::Epic => {
+                let n = self.lib.iter().filter(|e| e.absent && e.app == 0).count();
+                vec![
+                    row('\u{E7BF}', "Магазин Epic Games", "Сайт Epic внутри Orbit: поиск, скидки и покупка", Nav, Act::EpicSite(0)),
+                    row('\u{E735}', "Бесплатные игры недели", "Заберите их на сайте своим аккаунтом", Nav, Act::EpicSite(1)),
+                    row('\u{E71D}', "Игры, которых нет на диске", "Из списка лаунчера Epic", val(&n.to_string()), Act::Absent),
+                    row('\u{E896}', "Библиотека Epic", "Окно лаунчера: установка, загрузки, удаление", Nav, Act::EpicPut(None)),
+                ]
+            }
+            Sheet::Load(app) => vec![
+                row('\u{E72B}', "Оставить", "", Nav, Act::Back),
+                row('\u{E711}', "Отменить установку", "Скачанное удалится, Steam перезапустится в фоне", Nav, Act::Undo(app)),
+            ],
+            Sheet::Get(app) => vec![
+                row('\u{E896}', "Установить через Steam", "Steam проверит, что игра ваша, и спросит, куда её поставить", Nav, Act::Fetch(app)),
+                row('\u{E72C}', "Обновить список покупок", "Если игру купили только что. Steam перезапустится в фоне", Nav, Act::Paid),
+                row('\u{E774}', "Страница в Steam", "Купить или получить бесплатно", Nav, Act::Buy(app)),
+            ],
+            Sheet::Put(i) => {
+                let mut v: Vec<Row> = self
+                    .places
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (p, free))| row('\u{EDA2}', &format!("Установить на диск {}", p.to_string_lossy().chars().take(2).collect::<String>().to_uppercase()), p.display().to_string(), val(&format!("Свободно {}", crate::disk::size(*free))), Act::SetUp(i, n)))
+                    .collect();
+                v.push(row('\u{E7AC}', "Через окно Steam", "Если нужны язык, дополнения или размер игры", Nav, Act::PutSteam(i)));
+                v
+            }
+            Sheet::Admin => {
+                let Some(l) = &self.progs else { return vec![row('\u{E823}', "Ищу программы…", "", Nav, Act::None)] };
+                if l.is_empty() {
+                    return vec![row('\u{E73E}', "Таких программ нет", "Ни одна программа из Program Files не просит прав администратора", Nav, Act::Back)];
+                }
+                l.iter()
+                    .enumerate()
+                    .map(|(n, a)| {
+                        let sub = match (&a.bad, a.on) {
+                            (Some(s), _) => s.as_str(),
+                            (_, true) => "Открывается без вопроса",
+                            _ => "Windows спросит один раз, ответьте мышью или клавиатурой",
+                        };
+                        row('\u{E7EF}', &a.name, sub, if a.bad.is_some() && !a.on { Nav } else { Switch(a.on) }, Act::Admin(n))
+                    })
+                    .collect()
+            }
+            Sheet::Music => {
+                let mut v = vec![];
+                if let Some(t) = &self.music.track {
+                    let by = if t.artist.is_empty() { t.app.clone() } else { format!("{}  ·  {}", t.artist, t.app) };
+                    v.push(row(if t.playing { '\u{E769}' } else { '\u{E768}' }, &t.title, by, val(if t.playing { "Пауза" } else { "Играть" }), Act::Song(0)));
+                    v.push(row('\u{E893}', "Следующая", "", Nav, Act::Song(1)));
+                    v.push(row('\u{E892}', "Предыдущая", "", Nav, Act::Song(2)))
+                }
+                if self.spot.linked {
+                    v.push(row('\u{E721}', "Найти музыку", self.spot.say.clone(), Nav, Act::Tunes));
+                    v.extend(self.spot.lists.iter().enumerate().map(|(n, c)| row('\u{E8D6}', &c.name, c.sub.clone(), Nav, Act::Tune(n))));
+                    v.push(row('\u{E713}', "Подключение Spotify", "", Nav, Act::Open(Sheet::Spotify)))
+                } else {
+                    v.push(row('\u{E8D6}', "Подключить Spotify", "Плейлисты и поиск прямо в Orbit, сам Spotify останется в фоне", Nav, Act::Open(Sheet::Spotify)))
+                }
+                v
+            }
+            Sheet::Spotify if self.spot.linked => vec![
+                row('\u{E73E}', "Spotify подключён", self.spot.say.clone(), Nav, Act::Back),
+                row('\u{E711}', "Отключить", "Ключ доступа удалится с этого компьютера", Nav, Act::SpotOut),
+            ],
+            Sheet::Spotify => vec![
+                row('\u{E774}', "1. Открыть сайт Spotify для разработчиков", "Войдите там сами и нажмите Create app, имя любое", Nav, Act::Web("https://developer.spotify.com/dashboard".into())),
+                row('\u{E8C8}', "2. Скопировать адрес возврата", format!("В поле Redirect URI вставьте {}", crate::spotify::BACK), Nav, Act::SpotCopy),
+                row('\u{E77F}', "3. Вставить Client ID", "Отметьте на сайте Web API, сохраните и скопируйте Client ID", val(if self.client.is_empty() { "Не указан" } else { "Сохранён" }), Act::SpotPaste),
+                row('\u{E77B}', "4. Войти", if self.spot.say.is_empty() { "Откроется страница Spotify. Пароль Orbit не видит".into() } else { self.spot.say.clone() }, Nav, Act::SpotIn),
+            ],
             Sheet::Extra => vec![
+                row('\u{E7C4}', "Только Orbit", "Окна Steam видны, только если ждут ответа", Switch(p.solo), Act::Pref("solo")),
+                row('\u{E962}', "Тачпад DualSense как мышь", "Касание — щелчок, два пальца — прокрутка и правая кнопка", val(["Нет", "Везде, кроме игр", "Всегда"][p.glass.min(2)]), Act::Pref("glass")),
                 row('\u{E768}', "Предлагать продолжить игру", "Хранится один последний кадр. Он удаляется, когда вы заходите в игру", Switch(p.resume), Act::Pref("resume")),
                 row('\u{E714}', "Запись последних 30 секунд", "Сжимает видеокарта, хранится в памяти. Сохранить: кнопка PS, значок плёнки", val(["Выключена", "30 кадров", "60 кадров"][p.tape.min(2)]), Act::Pref("tape")),
                 row('\u{E9D9}', "FPS и температура поверх игры", "Плашка в углу. В соревновательных играх лучше не включать", Switch(p.meter), Act::Pref("meter")),
@@ -1947,6 +2290,7 @@ impl Ui {
                 row('\u{E777}', "Перезагрузить", "", Nav, Act::Power(1)),
                 row('\u{E7E8}', "Выключить компьютер", "", Nav, Act::Power(2)),
                 row('\u{E7F4}', "Рабочий стол", "", Nav, Act::Desktop),
+                row('\u{E73F}', "Свернуть Orbit в фон", "Кнопка PS вернёт меню, лишние программы работают экономно", Nav, Act::Quiet),
                 row('\u{E711}', "Закрыть Orbit", "", Nav, Act::Quit),
             ],
             Sheet::ShellAsk => vec![
@@ -1984,7 +2328,7 @@ impl Ui {
                     }
                 }
                 if e.absent {
-                    v.push(row('\u{E896}', self.verb(i), "Откроется окно Steam с выбором папки", Nav, Act::Launch(i)))
+                    v.push(row('\u{E896}', self.verb(i), if e.app > 0 { "Steam скачает её в фоне" } else { "Откроется окно Epic Games" }, Nav, Act::Launch(i)))
                 } else if e.game {
                     let has = p.profiles.contains_key(&e.id);
                     v.push(row('\u{E713}', "Профиль игры", if has { "Настроен" } else { "Громкость, частота экрана, HDR и фоновые программы" }, Nav, Act::Open(Sheet::Profile(i))));
@@ -2015,16 +2359,24 @@ impl Ui {
         match s {
             Sheet::Quick => (clock(), ""),
             Sheet::Running => ("Запущено сейчас".into(), ""),
+            Sheet::Get(app) => (self.ware_name(app), "Этой игры пока нет в списке ваших покупок"),
+            Sheet::Epic => ("Epic Games".into(), "Вход и оплату вы подтверждаете сами на сайте Epic"),
+            Sheet::Loads => ("Загрузки".into(), "Качает сам Steam в фоне. Пока Steam перезапускается, играть в его игры нельзя"),
+            Sheet::Load(app) => (self.loads.iter().find(|l| l.app == app).map_or("Загрузка".into(), |l| l.name.clone()), ""),
+            Sheet::Put(i) => (self.lib.get(i).map_or(String::new(), |e| e.name.clone()), "Скачает Steam в фоне. Если он открыт, то перезапустится"),
+            Sheet::Admin => ("Права администратора".into(), "Только из Program Files. Геймпад в их окнах не работает"),
+            Sheet::Music => ("Музыка".into(), ""),
+            Sheet::Spotify => ("Spotify".into(), "Нужна подписка Premium: без неё Spotify не разрешает включать музыку из других программ"),
             Sheet::Task(h) => (self.run.iter().find(|t| t.h == h).map_or(String::new(), |t| t.title.clone()), ""),
             Sheet::System => ("Система".into(), ""),
             Sheet::Look => ("Оформление".into(), ""),
-            Sheet::Disk => ("Место на диске".into(), "Выберите игру, чтобы удалить её через Steam"),
+            Sheet::Disk => ("Место на диске".into(), "Выберите игру, чтобы удалить её"),
             Sheet::Drop(i) => {
                 (format!("Удалить {}?", self.lib.get(i).map_or("", |e| &e.name)), "Вместе с игрой могут пропасть сохранения, если их нет в облаке Steam")
             }
             Sheet::Binds(_) => ("Кнопки".into(), "Влево и вправо меняют клавишу. Кнопка PS, как всегда, открывает панель"),
             Sheet::Update => ("Обновление Orbit".into(), "Настройки, обложки и снимки не меняются"),
-            Sheet::Sides => ("Второй экран".into(), "Видно, пока открыт Orbit или идёт игра. На рабочем столе монитор свободен"),
+            Sheet::Sides => ("Второй экран".into(), "Create + треугольник (View + Y) переводит туда геймпад и обратно, в том числе в игре"),
             Sheet::Toasts => ("Уведомления".into(), "После каждого изменения показывается пример"),
             Sheet::Backdrop => ("Задний фон".into(), ""),
             Sheet::Cups => ("Кубки".into(), "Любую картинку можно заменить своей: выберите строку"),
@@ -2041,7 +2393,7 @@ impl Ui {
                 "Остановятся сторонние службы, обновления и автозапуск. Autodesk и Office могут попросить свою службу обратно: её можно включить в этом же разделе. Возврат одним переключателем",
             ),
             Sheet::Power => ("Питание".into(), ""),
-            Sheet::Extra => ("Снимки, видео, FPS и кнопка PS".into(), "Снимок делает квадрат / X в панели поверх игры. Он появится на странице этой игры"),
+            Sheet::Extra => ("Геймпад, окна, снимки и FPS".into(), "Снимок делает квадрат / X в панели поверх игры. Он появится на странице этой игры"),
             Sheet::Shelves(i) => (self.lib.get(i).map_or(String::new(), |e| e.name.clone()), "Папки открываются в «Вся библиотека», курки L2 и R2"),
             Sheet::Emus => ("Эмуляторы".into(), "Списки игр берутся из настроек самих эмуляторов, Orbit в них ничего не меняет"),
             Sheet::ShotAsk(_) => ("Удалить снимок?".into(), ""),
@@ -2056,6 +2408,12 @@ impl Ui {
         }
     }
     fn matches(&self) -> Vec<usize> {
+        if self.tune {
+            return (0..self.spot.found.len()).collect();
+        }
+        if self.seek {
+            return (0..self.shop.found.len()).collect();
+        }
         let q = self.query.trim().to_lowercase();
         let mut v: Vec<usize> = (0..self.lib.len())
             .filter(|i| self.lib[*i].name.to_lowercase().contains(&q))
@@ -2070,9 +2428,16 @@ impl Ui {
         match s {
             Sheet::Search => {
                 self.query.clear();
+                self.tune = false;
+                self.seek = false;
                 self.ki = 10;
                 self.picking = false
             }
+            Sheet::Admin if !self.preview => self.find_progs(),
+            Sheet::Put(_) => self.places = if self.preview { vec![("C:\\Program Files (x86)\\Steam".into(), 305 << 30), ("D:\\Steam".into(), 542 << 30)] } else { crate::depot::places() },
+            Sheet::Shop if !self.preview => self.cmds.push(Cmd::Shop(crate::shop::Job::Front)),
+            Sheet::Music if !self.preview => self.cmds.push(Cmd::Spot(crate::spotify::Job::Lists)),
+            Sheet::Spotify if !self.preview => self.client = crate::spotify::client(),
             Sheet::Startup if !self.preview => self.boot_refresh(),
             Sheet::Strict if !self.preview => self.svc = services::items(&mut services::Real),
             Sheet::Apps if !self.preview => self.apps = background(),
@@ -2127,6 +2492,15 @@ impl Ui {
             if matches!(s, Sheet::Gallery(_)) {
                 // превью больше не нужны
                 let old: Vec<String> = self.photos.iter().map(|p| thumb(p)).collect();
+                for k in old {
+                    self.pics.remove(&k);
+                    self.load.forget(&k)
+                }
+            }
+            let shop = |s: &Sheet| matches!(s, Sheet::Shop | Sheet::Ware(_)) || *s == Sheet::Search && self.seek;
+            if shop(&s) && !self.stack.iter().any(|x| shop(&x.0)) {
+                // картинки магазина больше не нужны
+                let old: Vec<String> = self.pics.keys().filter(|k| k.starts_with(market::PICS)).cloned().collect();
                 for k in old {
                     self.pics.remove(&k);
                     self.load.forget(&k)
@@ -2409,6 +2783,8 @@ impl Ui {
             "mode" => cyc(&mut self.p.mode, 3),
             "trophies" => self.p.trophies ^= true,
             "meter" => self.p.meter ^= true,
+            "solo" => self.p.solo ^= true,
+            "glass" => cyc(&mut self.p.glass, 3),
             "covers" => {
                 self.p.covers ^= true;
                 self.ask_covers()
@@ -2569,13 +2945,18 @@ impl Ui {
                 }
                 if self.lib[i].absent {
                     if self.loading(i).is_some() {
-                        self.note("Steam уже ставит эту игру. Сообщу, когда она будет готова")
-                    } else {
-                        self.cmds.push(Cmd::Install(self.lib[i].app));
-                        self.note("Открываю установку в Steam…")
+                        return self.open(Sheet::Load(self.lib[i].app));
                     }
+                    // игры Epic ставит только его лаунчер
+                    if self.lib[i].app == 0 {
+                        return self.act(Act::EpicPut(Some(i)), 1);
+                    }
+                    return self.open(Sheet::Put(i));
+                }
+                // Steam сейчас закрывается или открывается: запуск потерялся бы
+                if self.depot.busy && self.lib[i].id.starts_with("steam://") {
                     self.sound(1);
-                    return;
+                    return self.note("Steam перезапускается. Попробуйте через минуту");
                 }
                 self.close_all();
                 (self.sent, self.wait) = (false, "Запускаем…");
@@ -2790,6 +3171,7 @@ impl Ui {
                 self.cmds.push(Cmd::Desktop)
             }
             Act::Quit => self.cmds.push(Cmd::Quit),
+            Act::Quiet => self.cmds.push(Cmd::Quiet),
             Act::Power(k) => {
                 self.close_all();
                 self.cmds.push(Cmd::Power(k))
@@ -2843,7 +3225,7 @@ impl Ui {
             Act::Drop(i) => {
                 let app = self.lib[i].app;
                 self.close_all();
-                self.cmds.push(Cmd::Web(format!("steam://uninstall/{app}")))
+                self.ask_steam(crate::depot::Job::Drop(app), "Удаляю игру…")
             }
             Act::Guide(i, None) => {
                 let _ = i;
@@ -3009,12 +3391,121 @@ impl Ui {
             }
             Act::Erase => {
                 self.query.pop();
+                self.hum();
                 self.top_sel(0);
                 self.sound(2)
             }
             Act::Lang => {
                 self.ru ^= true;
                 self.sound(1)
+            }
+            Act::Pick(i) if self.seek => {
+                if let Some(app) = self.shop.found.get(i).map(|x| x.app) {
+                    self.see_ware(app);
+                    self.sound(1)
+                }
+            }
+            Act::Rack(n) => self.shop_turn(n as i32 - self.rack as i32),
+            Act::Seek => {
+                self.open(Sheet::Search);
+                self.seek = true;
+                (self.shop.found, self.shop.query) = (vec![], String::new());
+                self.sound(1)
+            }
+            Act::Ware(app) => {
+                self.see_ware(app);
+                self.sound(1)
+            }
+            Act::Peek(n) => {
+                self.peek = n;
+                self.sound(0)
+            }
+            Act::Buy(app) => {
+                let name = self.shop.page.as_ref().map_or(String::new(), |p| p.good.name.clone());
+                self.cmds.push(Cmd::Site(name, crate::shop::address(app)));
+                self.sound(1)
+            }
+            Act::EpicSite(n) => {
+                self.cmds.push(Cmd::Site("Epic Games".into(), crate::epic::SITES[n.min(1)].into()));
+                self.sound(1)
+            }
+            Act::EpicPut(i) => {
+                self.sound(1);
+                self.epic_put(i)
+            }
+            Act::Paid => self.ask_steam(crate::depot::Job::Paid, "Спрашиваю Steam о покупках…"),
+            Act::Pick(i) if self.tune => {
+                if let Some(c) = self.spot.found.get(i).cloned() {
+                    self.cmds.push(Cmd::Spot(crate::spotify::Job::Play(c)));
+                    self.close();
+                    self.sound(1)
+                }
+            }
+            Act::Song(n) => {
+                self.cmds.push(Cmd::Music(n));
+                self.sound(1)
+            }
+            Act::Tune(n) => {
+                if let Some(c) = self.spot.lists.get(n).cloned() {
+                    self.cmds.push(Cmd::Spot(crate::spotify::Job::Play(c)));
+                    self.sound(1)
+                }
+            }
+            Act::Tunes => {
+                self.open(Sheet::Search);
+                self.tune = true;
+                self.spot.found.clear();
+                self.sound(1)
+            }
+            Act::SetUp(i, n) => {
+                let (Some(e), Some(p)) = (self.lib.get(i), self.places.get(n)) else { return };
+                let j = crate::depot::Job::Put(e.app, p.0.clone());
+                self.pop_to_loads();
+                self.ask_steam(j, "Передаю игру Steam…")
+            }
+            Act::Fetch(app) => {
+                self.cmds.push(Cmd::Install(app));
+                self.close_all();
+                self.sound(1);
+                self.note("Открываю установку в Steam…")
+            }
+            Act::PutSteam(i) => {
+                let Some(e) = self.lib.get(i) else { return };
+                self.cmds.push(Cmd::Install(e.app));
+                self.close_all();
+                self.note("Открываю установку в Steam…")
+            }
+            Act::Undo(app) => {
+                self.pop_to_loads();
+                self.ask_steam(crate::depot::Job::Drop(app), "Отменяю установку…")
+            }
+            Act::Flow(on) => self.ask_steam(if on { crate::depot::Job::Go } else { crate::depot::Job::Hold }, if on { "Открываю Steam…" } else { "Закрываю Steam…" }),
+            Act::Absent => {
+                self.close_all();
+                self.tab = 0;
+                self.open(Sheet::Library);
+                self.shelf = self.shelves().iter().position(|s| *s == "Не установлены").unwrap_or(0)
+            }
+            Act::Admin(n) => self.admin_flip(n),
+            Act::SpotCopy => {
+                let ok = crate::spotify::copy(crate::spotify::BACK);
+                self.note(if ok { "Адрес скопирован" } else { "Буфер обмена занят. Попробуйте ещё раз" })
+            }
+            Act::SpotPaste => {
+                let s = crate::emu::pasted();
+                if crate::spotify::good_client(&s) {
+                    crate::spotify::set_client(&s);
+                    self.client = s;
+                    self.note("Client ID сохранён. Осталось войти")
+                } else {
+                    self.note("В буфере нет Client ID. Это 32 буквы и цифры на странице приложения")
+                }
+            }
+            Act::SpotIn if self.client.is_empty() => self.note("Сначала вставьте Client ID"),
+            Act::SpotIn => self.cmds.push(Cmd::Spot(crate::spotify::Job::Login)),
+            Act::SpotOut => {
+                self.cmds.push(Cmd::Spot(crate::spotify::Job::Forget));
+                self.close()
             }
             // игры, которых нет в ленте, открываются сразу страницей
             Act::Pick(i) if self.lib[i].game && (self.lib[i].absent || self.p.shelf(&self.lib[i].id) & HIDDEN != 0) => self.act(Act::Game(i), 1),
@@ -3084,7 +3575,16 @@ impl Ui {
     pub fn typed(&mut self, c: char) {
         if matches!(self.stack.last(), Some((Sheet::Search, _))) && !c.is_control() && self.query.chars().count() < 40 {
             self.query.push(c);
-            self.top_sel(0)
+            self.top_sel(0);
+            self.hum()
+        }
+    }
+    /// Набранное уходит в поиск Spotify
+    fn hum(&mut self) {
+        if self.tune {
+            self.cmds.push(Cmd::Spot(crate::spotify::Job::Find(self.query.clone())))
+        } else if self.seek {
+            self.cmds.push(Cmd::Shop(crate::shop::Job::Find(self.query.clone())))
         }
     }
     /// Enter на клавиатуре в поиске открывает выбранный результат
@@ -3096,7 +3596,7 @@ impl Ui {
     }
     /// Открыт раздел, где видно, что играет
     pub fn wants_music(&self) -> bool {
-        self.three() && self.x.cat == 2 || self.box360() && self.m.page == 4
+        matches!(self.stack.last(), Some((Sheet::Music, _))) || self.three() && self.x.cat == 2 || self.box360() && self.m.page == 4
     }
     pub fn in_library(&self) -> bool {
         matches!(self.stack.last(), Some((Sheet::Library, _)))
@@ -3211,6 +3711,12 @@ impl Ui {
                     self.top_sel(step(at, x + y * self.lib_cols() as i32, n))
                 }
                 Sheet::Resume(_) => self.top_sel(step(at, x, 2)),
+                Sheet::Shop => {
+                    let n = self.shelf_goods().len();
+                    self.top_sel(step(at, x + y * self.shop_cols() as i32, n));
+                    self.moved = self.t
+                }
+                Sheet::Ware(app) => self.top_sel(step(at, y, self.deals(app).len())),
                 Sheet::Gallery(_) => self.top_sel(step(at, x + y * COLS as i32, self.photos.len() + 1)),
                 Sheet::Stats => {
                     let n = self.cells_of().len();
@@ -3365,6 +3871,16 @@ impl Ui {
                         self.act(Act::Pick(i), 1)
                     }
                 }
+                Sheet::Shop => {
+                    if let Some(app) = self.shelf_goods().get(at).map(|x| x.app) {
+                        self.act(Act::Ware(app), 1)
+                    }
+                }
+                Sheet::Ware(app) => {
+                    if let Some(d) = self.deals(app).into_iter().nth(at) {
+                        self.act(d.2, 1)
+                    }
+                }
                 Sheet::Shot(_) => self.back(),
                 Sheet::Resume(i) => self.act(if at == 0 { Act::Launch(i) } else { Act::Back }, 1),
                 Sheet::Stats if self.stab == 4 => self.act(Act::YearSave, 1),
@@ -3453,6 +3969,13 @@ impl Ui {
                     let v = (at as i32 + d * 3 * self.lib_cols() as i32).clamp(0, self.lids.len().max(1) as i32 - 1);
                     self.top_sel(v as usize);
                     self.sound(0)
+                }
+                Sheet::Shop if hit & 32768 != 0 => self.act(Act::Seek, 1),
+                Sheet::Shop if hit & 16384 != 0 => self.act(Act::Open(Sheet::Epic), 1),
+                Sheet::Shop if d != 0 => self.shop_turn(d),
+                Sheet::Ware(_) if d != 0 => {
+                    let n = self.shop.page.as_ref().map_or(1, |p| p.shots.len().max(1)) as i32;
+                    self.act(Act::Peek((self.peek as i32 + d).rem_euclid(n) as usize), 1)
                 }
                 Sheet::Gallery(_) if d != 0 => {
                     let v = (at as i32 + d * 3 * COLS as i32).clamp(0, self.photos.len() as i32);
@@ -3575,7 +4098,7 @@ impl Ui {
             .get(&e.id)
             .map(PathBuf::from)
             .filter(|p| p.is_file())
-            .or_else(|| e.hero.is_file().then(|| e.hero.clone()))
+            .or_else(|| (e.hero.is_file() || crate::load::awaited(&e.hero)).then(|| e.hero.clone()))
     }
     /// Чем закрыть задний фон: ключ и источник
     fn wall_src(&self, who: Option<usize>) -> Option<(String, Src)> {
@@ -3602,6 +4125,10 @@ impl Ui {
         }
         self.live = false;
         let mut m = false;
+        if let Some(l) = self.progs_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            (self.progs, self.progs_rx) = (Some(l), None);
+            m = true
+        }
         if std::mem::take(&mut self.fresh_cups) {
             g.cups = Default::default();
             for n in 0..5 {
@@ -3678,6 +4205,8 @@ impl Ui {
         m |= self.swipe.step(dt, 170., 0.9);
         self.stabs.to = self.stab as f32;
         m |= self.stabs.step(dt, 200., 0.92);
+        self.racked.to = self.rack as f32;
+        m |= self.racked.step(dt, 200., 0.92);
         let n = self.hover.len();
         for (k, h) in self.hover.iter_mut().enumerate() {
             let to = (k + 1 == n) as u32 as f32;
@@ -5067,6 +5596,8 @@ impl Ui {
         match s {
             Sheet::Search => self.draw_search(g, a, live, sel),
             Sheet::Library => self.draw_library(g, a, live, sel),
+            Sheet::Shop => self.draw_shop(g, a, live, sel),
+            Sheet::Ware(app) => self.draw_ware(g, app, a, live, sel),
             Sheet::Gallery(_) => self.draw_gallery(g, a, live, sel),
             Sheet::Stats => self.draw_stats(g, a, live, sel),
             Sheet::Resume(i) => self.draw_resume(g, i, a, live, sel),
@@ -5082,8 +5613,12 @@ impl Ui {
                     let sz = unsafe { t.b.GetSize() };
                     let k = (1660. / sz.width).min(900. / sz.height);
                     let b = r(W / 2. - sz.width * k / 2., 500. - sz.height * k / 2., sz.width * k, sz.height * k);
-                    g.shadow(b.dy(16.), 28., 40., C(0, 0.6));
-                    g.image(&t.b, b, 28., 1.);
+                    let rad = self.rd(28.);
+                    g.shadow(b.dy(16.), rad, 40., C(0, 0.6));
+                    if self.box360() {
+                        g.rect(b.grow(8.), 0., C(0xe9ebe9, 1.))
+                    }
+                    g.image(&t.b, b, rad, 1.);
                 }
                 g.pop()
             }
@@ -5092,7 +5627,7 @@ impl Ui {
                 let rows = self.rows_of(s);
                 let (title, help) = self.title_of(s);
                 // в виде PlayStation 3 всё, что состоит из строк, выезжает справа
-                let side = self.three() && !matches!(s, Sheet::ShellAsk | Sheet::StrictAsk | Sheet::Advice(_) | Sheet::Keep);
+                let side = self.drawer3(s);
                 let quick = s == Sheet::Quick;
                 let drawer = quick || side;
                 let rh = 82.;
@@ -5119,14 +5654,19 @@ impl Ui {
                 if flat && !self.five() {
                     self.page_back(g, 1.);
                     if deck {
-                        g.rect(r(74., b.y + 104., W - 148., 1.2), 0., p.fg.a(0.5))
+                        g.rect(r(74., b.y + if help.is_empty() { 104. } else { 134. }, W - 148., 1.2), 0., p.fg.a(0.5))
                     }
                 } else if flat {
                     let v = [C(0x141c2e, 0.985), C(0x0b0f19, 0.985), C(0x07090f, 0.985)];
                     g.grad(f.grow(200.), 0., (0., f.y), (0., f.y + f.h), &[(0., v[0]), (0.5, v[1]), (1., v[2])]);
                 } else {
                     g.shadow(b.dy(18.), rad, 50., C(0, 0.5));
-                    g.glass(b, rad, p.sheet, p.edge);
+                    if deck {
+                        g.rect(b, rad, if p.light { C(0xebebed, 1.) } else { C(0x2b2c30, 1.) });
+                        g.stroke(b.grow(-0.75), rad, 1.5, p.fg.a(0.22))
+                    } else {
+                        g.glass(b, rad, p.sheet, p.edge)
+                    }
                 }
                 if quick {
                     g.text(&title, b.x + 40., b.y + 62., 46., 650, p.fg, 300., Al::L);
@@ -5139,7 +5679,7 @@ impl Ui {
                     g.para(help, b.x + 44., b.y + 96., 19., 450, p.dim, w - 88., 3);
                 }
                 let top = b.y + 114. + hh;
-                let view = b.h - 114. - hh - 28.;
+                let view = b.h - 114. - hh - if side { 104. } else { 28. };
                 let step = rh + 8.;
                 let max = (rows.len() as f32 * step - 8. - view).max(0.);
                 if live {
@@ -5176,6 +5716,10 @@ impl Ui {
                 g.pop()
             }
         }
+    }
+    /// В виде PlayStation 3 страницы из строк выезжают справа
+    fn drawer3(&self, s: Sheet) -> bool {
+        self.three() && !matches!(s, Sheet::ShellAsk | Sheet::StrictAsk | Sheet::Advice(_) | Sheet::Keep | Sheet::Search | Sheet::Library | Sheet::Shop | Sheet::Ware(_) | Sheet::Gallery(_) | Sheet::Stats | Sheet::Resume(_) | Sheet::Shot(_))
     }
     fn draw_row(&mut self, g: &mut G, q: Row, c: R, on: bool, flat: bool) {
         let p = self.pal();
@@ -5257,58 +5801,77 @@ impl Ui {
     }
     fn draw_search(&mut self, g: &mut G, a: f32, live: bool, sel: usize) {
         let p = self.pal();
-        let b = r(150., 110., 1620., 800.);
-        g.push(0.94 + 0.06 * a, W / 2., 500., 0., 0., a);
-        self.window(g, b);
-        let q = r(b.x + 40., b.y + 40., b.w - 80., 84.);
         let own = self.style() == themed::Style::Own;
+        let b = if own { r(150., 110., 1620., 800.) } else { r(if self.box360() { 102. } else { 70. }, 116., if self.box360() { 1716. } else { 1780. }, 800.) };
+        if own {
+            g.push(0.94 + 0.06 * a, W / 2., 500., 0., 0., a);
+            self.window(g, b)
+        } else {
+            self.page_begin(g, a, if self.tune { "Поиск музыки" } else if self.seek { "Поиск в магазине Steam" } else { "Поиск" }, "")
+        }
+        let q = r(b.x + 40., b.y + 40., b.w - 80., 84.);
         let (rq, rk) = if own { (42., 22.) } else { (self.rd(60.), self.rd(26.)) };
-        g.rect(q, rq, p.cell.a(1.4));
-        g.glyph('\u{E721}', q.x + 46., q.cy(), 26., p.dim);
+        let ink = self.field(g, q, rq);
+        g.glyph('\u{E721}', q.x + 46., q.cy(), 26., ink.a(0.62));
         let w = if self.query.is_empty() {
-            g.text("Название игры или программы", q.x + 90., q.cy(), 28., 450, p.dim.a(0.7), 1200., Al::L);
+            self.say(g, if self.tune { "Песня, исполнитель, альбом или плейлист" } else if self.seek { "Игра в магазине Steam" } else { "Название игры или программы" }, q.x + 90., q.cy(), 28., 450, ink.a(0.6).a(0.7), 1200., Al::L);
             0.
         } else {
             let s = self.query.clone();
-            g.text(&s, q.x + 90., q.cy(), 28., 600, p.fg, 1300., Al::L)
+            self.say(g, &s, q.x + 90., q.cy(), 28., 600, ink, 1300., Al::L)
         };
-        g.rect(r(q.x + 92. + w, q.y + 24., 3., 36.), 1.5, self.hue().mix(p.fg, 0.4));
+        g.rect(r(q.x + 92. + w, q.y + 24., 3., 36.), 1.5, self.hue().mix(ink, 0.4));
         let (ks, gap) = (70., 10.);
         for (n, c) in self.keys().into_iter().enumerate() {
             let wide = if c == ' ' { ks * 4. + gap * 3. } else { ks };
             let k = r(b.x + 40. + (n % 10) as f32 * (ks + gap), b.y + 160. + (n / 10) as f32 * (ks + 12.), wide, ks);
             let on = live && !self.picking && n == self.ki;
-            g.rect(k, rk, p.cell.a(if on { 2.6 } else { 1. }));
+            let ink = self.plate(g, k, rk, on, false);
             let s = if c == ' ' { "Пробел".to_string() } else { c.to_uppercase().to_string() };
-            g.text(&s, k.cx(), k.cy(), if c == ' ' { 21. } else { 26. }, 550, p.fg, wide, Al::M);
+            self.say(g, &s, k.cx(), k.cy(), if c == ' ' { 21. } else { 26. }, 550, ink, wide, Al::M);
             self.hit_as(k, Act::Key(n), k, rk.max(0.5));
-            if on {
-                self.focus(k, rk)
-            }
+            self.frame_on(on, k, rk)
         }
         let y = b.y + 160. + 5. * (ks + 12.);
         for (n, (s, act)) in [(if self.ru { "EN" } else { "РУ" }, Act::Lang), ("Стереть", Act::Erase)].into_iter().enumerate() {
             let k = r(b.x + 40. + (4 + n * 3) as f32 * (ks + gap), y, 3. * ks + 2. * gap, ks);
-            g.rect(k, rk, p.cell.a(1.6));
-            g.text(s, k.cx(), k.cy(), 22., 600, p.fg, 160., Al::M);
+            let ink = self.plate(g, k, rk, false, false);
+            self.say(g, s, k.cx(), k.cy(), 22., 600, ink, 160., Al::M);
             self.hit_as(k, act, k, rk.max(0.5))
         }
         let m = self.matches();
         if m.is_empty() {
-            g.text("Ничего не найдено", b.x + 900., b.y + 200., 24., 450, p.dim, 600., Al::L);
+            let none = match (self.tune, self.query.trim().is_empty(), self.spot.say.is_empty()) {
+                (true, true, _) => "Начните вводить",
+                (true, _, false) => &self.spot.say,
+                (true, ..) if self.spot.query != self.query => "Ищу…",
+                _ if self.seek && self.query.trim().is_empty() => "Начните вводить",
+                _ if self.seek && !self.shop.say.is_empty() => &self.shop.say,
+                _ if self.seek && self.shop.query != self.query => "Ищу…",
+                _ => "Ничего не найдено",
+            };
+            self.say(g, none, b.x + 900., b.y + 200., 24., 450, p.dim, 600., Al::L);
         }
         for (n, i) in m.into_iter().take(7).enumerate() {
             let c = r(b.x + 880., b.y + 156. + n as f32 * 86., b.w - 920., 78.);
             let on = live && self.picking && n == sel;
-            g.rect(c, rk, p.cell.a(if on { 2.2 } else { 1. }));
-            self.tile(g, i, r(c.x + 14., c.y + 12., 54., 54.));
-            let (name, src) = (self.lib[i].name.clone(), if self.lib[i].absent { "Не установлена".into() } else { self.lib[i].source.clone() });
-            let w = g.text(&src, c.x + c.w - 24., c.cy(), 18., 450, p.dim, 200., Al::R);
-            g.text(&name, c.x + 88., c.cy(), 23., 600, p.fg, c.w - 130. - w, Al::L);
+            let ink = self.plate(g, c, rk, on, false);
+            let (name, src) = if self.tune {
+                g.glyph('\u{E8D6}', c.x + 41., c.cy(), 26., ink.a(0.62));
+                (self.spot.found[i].name.clone(), self.spot.found[i].sub.clone())
+            } else if self.seek {
+                let x = self.shop.found[i].clone();
+                self.thumb_of(g, &x, r(c.x + 10., c.cy() - 13., 69., 26.));
+                let now = self.cost(&x);
+                (x.name, if x.off > 0 { format!("−{}%  {now}", x.off) } else { now })
+            } else {
+                self.tile(g, i, r(c.x + 14., c.y + 12., 54., 54.));
+                (self.lib[i].name.clone(), if self.lib[i].absent { "Не установлена".into() } else { self.lib[i].source.clone() })
+            };
+            let w = self.say(g, &src, c.x + c.w - 24., c.cy(), 18., 450, ink.a(0.66), if self.tune { 290. } else { 200. }, Al::R);
+            self.say(g, &name, c.x + 88., c.cy(), 23., 600, ink, c.w - 130. - w, Al::L);
             self.hit_as(c, Act::Pick(i), c, rk.max(0.5));
-            if on {
-                self.focus(c, rk)
-            }
+            self.frame_on(on, c, rk)
         }
         if live {
             self.draw_ring(g, 3 + self.stack.len() as u32)
@@ -5447,11 +6010,19 @@ impl Ui {
     /// После включения: последний кадр и вопрос, продолжать ли
     fn draw_resume(&mut self, g: &mut G, i: usize, a: f32, live: bool, sel: usize) {
         let f = g.full();
-        g.rect(f, 0., C(0x05070c, 0.55 * a));
+        let s = self.style();
+        if s == themed::Style::Own {
+            g.rect(f, 0., C(0x05070c, 0.55 * a))
+        } else {
+            self.page_back(g, a)
+        }
         g.push(0.94 + 0.06 * a, W / 2., H / 2., 0., 0., a);
         let b = r(W / 2. - 560., 110., 1120., 630.);
         let rad = self.rd(44.);
         g.shadow(b.dy(20.), rad, 60., C(0, 0.6));
+        if s == themed::Style::Xbox {
+            g.rect(b.grow(8.), 0., C(0xe9ebe9, 1.))
+        }
         g.rect(b, rad, C(0x1a202c, 1.));
         if let Some((_, p)) = self.last.clone() {
             if let Some((t, k)) = self.pic("last", || Src::File(p, 1280)) {
@@ -5461,11 +6032,11 @@ impl Ui {
         g.grad(b, rad, (0., b.y + 330.), (0., b.y + 630.), &[(0., C(0x05070c, 0.)), (1., C(0x05070c, 0.88))]);
         g.stroke(b.grow(-1.), rad, 2., WHITE.a(0.2));
         let e = self.lib[i].clone();
-        g.text("Продолжить игру?", b.x + 48., b.y + 512., 21., 550, WHITE.a(0.75), 900., Al::L);
-        g.text(&e.name, b.x + 48., b.y + 566., 44., 700, WHITE, b.w - 96., Al::L);
+        self.say(g, "Продолжить игру?", b.x + 48., b.y + 512., 21., 550, WHITE.a(0.75), 900., Al::L);
+        self.say(g, &e.name, b.x + 48., b.y + 566., 44., if s == themed::Style::Own { 700 } else { 500 }, if s == themed::Style::Two { ps2::GOLD } else { WHITE }, b.w - 96., Al::L);
         let y = b.y + b.h + 40.;
-        self.button_pill(g, r(W / 2. - 330., y, 380., 76.), '\u{F5B0}', "Продолжить", true, live && sel == 0, Act::Launch(i));
-        self.button_pill(g, r(W / 2. + 70., y, 260., 76.), '\u{E711}', "Не сейчас", false, live && sel == 1, Act::Back);
+        self.choice(g, r(W / 2. - 330., y, 380., 76.), '\u{F5B0}', "Продолжить", true, live && sel == 0, Act::Launch(i));
+        self.choice(g, r(W / 2. + 70., y, 260., 76.), '\u{E711}', "Не сейчас", false, live && sel == 1, Act::Back);
         if live {
             self.draw_ring(g, 3 + self.stack.len() as u32)
         }
@@ -5475,10 +6046,8 @@ impl Ui {
     fn draw_gallery(&mut self, g: &mut G, a: f32, live: bool, sel: usize) {
         let p = self.pal();
         let b = r(96., 60., 1728., 890.);
-        g.push(0.94 + 0.06 * a, W / 2., 500., 0., 0., a);
-        self.window(g, b);
-        g.text("Выберите картинку", b.x + 48., b.y + 58., 36., 650, p.fg, 800., Al::L);
-        g.text("Изображения, загрузки и рабочий стол", b.x + b.w - 48., b.y + 60., 20., 450, p.dim, 700., Al::R);
+        let s = self.style();
+        self.page_begin(g, a, "Выберите картинку", "Изображения, загрузки и рабочий стол");
         let (cw, ch) = (326., 246.);
         let n = self.photos.len() + 1;
         let view = b.h - 130.;
@@ -5496,9 +6065,23 @@ impl Ui {
             }
             let q = r(c.x + 14., c.y + 10., cw - 28., 168.);
             let on = live && k == sel;
-            g.rect(q, rad, p.cell.a(1.6));
+            let ink = if s == themed::Style::Xbox {
+                // бумажная карточка с подписью, как у обложек
+                let k = r(q.x - 6., q.y - 6., q.w + 12., q.h + 54.);
+                g.rect(k, 0., C(0xe9ebe9, 1.));
+                if on {
+                    g.stroke(k.grow(3.), 0., 6., C(0x4fb51f, 1.))
+                }
+                C(0x1b1e1f, 1.)
+            } else {
+                if on && s == themed::Style::Two {
+                    g.radial(q.grow(60.), q.cx(), q.cy(), q.w * 0.66, &[(0., WHITE.a(0.4)), (1., WHITE.a(0.))])
+                }
+                if s == themed::Style::Two { if on { C(0x9fe2ff, 1.) } else { ps2::PALE } } else { p.fg }
+            };
+            g.rect(q, rad, if s == themed::Style::Xbox { C(0xb9bfbd, 1.) } else { p.cell.a(1.6) });
             let (name, act) = if k == 0 {
-                g.glyph('\u{E838}', q.cx(), q.cy(), 52., p.fg);
+                g.glyph('\u{E838}', q.cx(), q.cy(), 52., ink);
                 let Some((Sheet::Gallery(to), _)) = self.stack.last().copied() else {
                     continue;
                 };
@@ -5517,14 +6100,16 @@ impl Ui {
                 }
                 (name, Act::Take(k - 1))
             };
-            g.stroke(q.grow(-0.75), rad, 1.5, p.fg.a(0.16));
-            g.text(&name, q.cx(), c.y + 206., 18., if on { 600 } else { 450 }, if on { p.fg } else { p.dim }, cw - 40., Al::M);
+            if on && matches!(s, themed::Style::Two | themed::Style::Three) {
+                g.stroke(q.grow(3.), rad, 3., if s == themed::Style::Two { ps2::BLUE } else { WHITE })
+            } else {
+                g.stroke(q.grow(-0.75), rad, 1.5, p.fg.a(0.16))
+            }
+            self.say(g, &name, q.cx(), c.y + 206., 18., if on { 600 } else { 450 }, ink.a(if on { 1. } else { 0.66 }), cw - 40., Al::M);
             if live {
                 self.hit_as(c, act, q, rad)
             }
-            if on {
-                self.focus(q, rad)
-            }
+            self.frame_on(on, q, rad)
         }
         if live {
             self.draw_ring(g, 3 + self.stack.len() as u32)
@@ -5738,17 +6323,24 @@ impl Ui {
         let s = self.note.0.clone();
         let w = g.width(&s, 22., 600).min(1200.) + 72.;
         let b = r(W / 2. - w / 2., 120. - 30. * (1. - a), w, 62.);
+        let (rad, back, ink): (f32, C, C) = match self.style() {
+            themed::Style::Xbox => (0., C(0x107c10, 0.98), WHITE),
+            themed::Style::Two => (3., C(0x0b0918, 0.96), ps2::PALE),
+            themed::Style::Three => (5., C(0x0b1626, 0.97), WHITE),
+            themed::Style::Deck => (6., if p.light { WHITE } else { C(0x3a3b40, 1.) }, p.fg),
+            themed::Style::Five => (18., C(0x1e2531, 0.98), p.fg),
+            _ => (31., if p.light { WHITE } else { C(0x1e2531, 0.98) }, p.fg),
+        };
         g.push(1., 0., 0., 0., 0., a);
-        g.shadow(b.dy(8.), 31., 20., C(0, 0.4));
-        g.rect(b, 31., if p.light { WHITE } else { C(0x1e2531, 0.98) });
-        g.text(&s, b.cx(), b.cy(), 22., 600, p.fg, 1200., Al::M);
+        g.shadow(b.dy(8.), rad.max(2.), 20., C(0, 0.4));
+        g.rect(b, rad, back);
+        self.say(g, &s, b.cx(), b.cy(), 22., 600, ink, 1200., Al::M);
         g.pop()
     }
     fn draw_launch(&mut self, g: &mut G, i: usize, t: f32) {
-        let f = g.full();
         let k = if self.sent { 1. } else { ease(t / 0.55) };
-        g.rect(f, 0., C(0x05070c, 0.62 * k));
-        g.grad(r(f.x, 500., f.w, f.y + f.h - 500.), 0., (0., 500.), (0., 1080.), &[(0., C(0x05070c, 0.)), (1., C(0x05070c, 0.9 * k))]);
+        self.launch_back(g, k);
+        let (s, ink) = (self.style(), if self.style() == themed::Style::Deck { self.pal().fg } else { WHITE });
         g.push(0.9 + 0.1 * k, W / 2., H / 2., 0., 0., k);
         let name = self.lib[i].name.clone();
         if let Some(t) = self.pics.get(&format!("l{i}")).cloned() {
@@ -5757,24 +6349,23 @@ impl Ui {
             self.tile(g, i, r(W / 2. - 110., H / 2. - 170., 220., 220.))
         } else if let Some((b, a)) = self.art(i) {
             let q = r(W / 2. - 150., H / 2. - 330., 300., 450.);
-            g.shadow(q, 30., 90., C(b.hue, 0.5));
-            g.image(&b.b, q, 30., a)
+            let rad = self.rd(30.);
+            g.shadow(q, rad.max(4.), if s == themed::Style::Own { 90. } else { 40. }, if s == themed::Style::Own { C(b.hue, 0.5) } else { BLACK.a(0.6) });
+            if s == themed::Style::Xbox {
+                g.rect(q.grow(7.), 0., C(0xe9ebe9, 1.))
+            }
+            g.image(&b.b, q, rad, a)
         }
-        g.text(&name, W / 2., H / 2. + 180., 34., 650, WHITE, 1400., Al::M);
-        // бегущие точки
-        for n in 0..8 {
-            let a = n as f32 * std::f32::consts::TAU / 8.;
-            let on = 1. - ((self.t * 1.25 - n as f32 / 8.).rem_euclid(1.));
-            g.dot(W / 2. + a.sin() * 24., H / 2. + 268. - a.cos() * 24., 4.5, WHITE.a(0.15 + 0.85 * on * on))
-        }
-        g.text(self.wait, W / 2., H / 2. + 334., 22., 500, WHITE.a(0.75), 1200., Al::M);
+        self.say(g, &name, W / 2., H / 2. + 180., 34., if s == themed::Style::Own { 650 } else { 500 }, if s == themed::Style::Two { ps2::GOLD } else { ink }, 1400., Al::M);
+        self.launch_wait(g, W / 2., H / 2. + 268.);
+        self.say(g, self.wait, W / 2., H / 2. + 334., 22., 500, ink.a(0.75), 1200., Al::M);
         g.pop();
         if self.sent && t > 4. {
             let y = 1022.;
             let w = g.width("Вернуться в меню", 20., 500);
             let x = W / 2. - w / 2. - 24.;
             let q = x + self.key(g, "B", x, y);
-            g.text("Вернуться в меню", q + 12., y, 20., 500, WHITE.a(0.8), 400., Al::L);
+            g.text("Вернуться в меню", q + 12., y, 20., 500, ink.a(0.8), 400., Al::L);
             self.hit(r(x - 20., y - 30., w + 100., 60.), Act::Back)
         }
         if !self.sent && t > 0.75 {
@@ -5819,6 +6410,8 @@ impl Ui {
                 v
             }
             Some(Sheet::Stats) => vec![(vec!["A"], if self.stab == 4 { "Сохранить картинку" } else { "Открыть игру" }), (vec!["LB", "RB"], "Разделы"), back],
+            Some(Sheet::Shop) => vec![(vec!["A"], "Открыть"), (vec!["Y"], "Поиск"), (vec!["X"], "Epic Games"), (vec!["LB", "RB"], "Разделы"), back],
+            Some(Sheet::Ware(_)) => vec![(vec!["A"], "Выбрать"), (vec!["LB", "RB"], "Снимки"), back],
             Some(Sheet::Gallery(_)) => vec![(vec!["A"], "Выбрать"), (vec!["LB", "RB"], "Листать"), back],
             Some(_) => vec![(vec!["A"], "Выбрать"), back],
             None if self.closing.is_some() && a >= 1. && self.sheet.to > 0. => return,
@@ -5833,7 +6426,7 @@ impl Ui {
             ],
         };
         g.push(1., 0., 0., 0., 0., a);
-        caps::line(g, self.caps(), &hints, (W / 2., y), Al::M, 1., p.fg.a(0.88), p.light);
+        caps::line(g, self.caps(), &hints, (if self.stack.last().is_some_and(|s| self.drawer3(s.0)) { W - 400. } else { W / 2. }, y), Al::M, 1., p.fg.a(0.88), p.light);
         g.pop()
     }
     // ---------- сцены для проверки ----------
@@ -5962,7 +6555,16 @@ impl Ui {
                 "ask" => self.open(Sheet::ShellAsk),
                 "search" => self.open(Sheet::Search),
                 "gallery" => self.open(Sheet::Gallery(Pick::Wall)),
-                _ => {}
+                "loads" | "put" | "get" | "blank" | "admin" | "shop" | "ware" | "epic" => self.sample(page, best),
+                // остальные страницы открываются так же, как в обычной сцене
+                _ => {
+                    let n = self.p.layout;
+                    self.scene(page);
+                    self.p.layout = n;
+                    if n > 2 {
+                        self.cross_sync()
+                    }
+                }
             }
             return;
         }
@@ -6015,6 +6617,21 @@ impl Ui {
             }
             "output" => self.open(Sheet::Output),
             "extra" => self.open(Sheet::Extra),
+            "loads" | "put" | "get" | "admin" | "shop" | "ware" | "epic" => self.sample(name, best),
+            "spotify" => self.open(Sheet::Spotify),
+            "music" | "tunes" => {
+                let c = |a: &str, b: &str| crate::spotify::Card { name: a.into(), sub: b.into(), ..Default::default() };
+                self.spot = crate::spotify::State { linked: true, lists: vec![c("Для дороги", "Плейлист  ·  Орбита"), c("Тихий вечер", "Плейлист  ·  Орбита"), c("Гонки", "Плейлист  ·  Орбита")], ..Default::default() };
+                self.music.track = Some(crate::media::Track { title: "Ночной поезд".into(), artist: "Орбита".into(), app: "Spotify".into(), playing: true });
+                if name == "music" {
+                    self.open(Sheet::Music)
+                } else {
+                    self.act(Act::Tunes, 1);
+                    self.query = "поезд".into();
+                    self.spot.query = self.query.clone();
+                    self.spot.found = vec![c("Ночной поезд", "Песня  ·  Орбита"), c("Поезд на север, который никогда не приходит вовремя", "Песня  ·  Очень Длинное Имя"), c("Поезда", "Альбом  ·  Орбита")]
+                }
+            }
             "shelves" => self.open(Sheet::Shelves(best)),
             "advice" | "advice-fast" => {
                 self.rig = advice::Rig { gpu: "NVIDIA GeForce RTX 4070 Ti".into(), cpu: "Intel(R) Core(TM) i7-14700KF".into(), vram: 12, w: 1920, h: 1080, hz: 144 };
@@ -6192,7 +6809,7 @@ impl Ui {
     }
     /// Доводит анимации до конца (для снимков)
     pub fn settle(&mut self) {
-        for s in [&mut self.scroll, &mut self.page, &mut self.sheet, &mut self.gscroll, &mut self.lscroll, &mut self.thumb, &mut self.press, &mut self.level, &mut self.swipe, &mut self.stabs] {
+        for s in [&mut self.scroll, &mut self.page, &mut self.sheet, &mut self.gscroll, &mut self.lscroll, &mut self.thumb, &mut self.press, &mut self.level, &mut self.swipe, &mut self.stabs, &mut self.racked] {
             s.set(s.to)
         }
         for s in self.switches.values_mut().chain(self.ring.iter_mut()) {

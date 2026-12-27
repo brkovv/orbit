@@ -768,7 +768,7 @@ struct Saved {
     user: String,
     key: Vec<u8>,
 }
-fn seal(b: &[u8], on: bool) -> Option<Vec<u8>> {
+pub fn seal(b: &[u8], on: bool) -> Option<Vec<u8>> {
     unsafe {
         let i = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 };
         let mut o = CRYPT_INTEGER_BLOB::default();

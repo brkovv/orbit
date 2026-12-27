@@ -11,6 +11,8 @@ pub enum Btn {
     Page(usize),
     Home,
     Back,
+    /// Обновить страницу магазина
+    Again,
     Zoom(i32),
     Close,
 }
@@ -235,6 +237,8 @@ impl Guide {
         };
         if !pad {
             hints(g, &[(vec!["view", "Y"], "Управлять с джойстика")], y)
+        } else if v.shop {
+            hints(g, &[(vec!["A"], "Нажать"), (vec!["B"], "Назад"), (vec!["X"], "Поиск"), (vec!["Y"], "Клавиатура"), (vec!["LB", "RB"], "Обновить"), (vec!["LT", "RT"], "Листать"), (vec!["menu"], "В Orbit")], y)
         } else if v.home {
             hints(g, &[(vec!["A"], "Открыть"), (vec!["Y"], "Убрать гайд"), (vec!["B"], "В игру")], y)
         } else {
@@ -263,13 +267,22 @@ impl Guide {
             let s = if look == 4 { "гайды" } else { "Гайды" };
             st.say(g, s, x, y, 38., if look == 5 { ps2::PALE } else { WHITE }, Al::L);
         } else {
-            for (b, ch) in [(Btn::Home, '\u{E80F}'), (Btn::Back, '\u{E72B}')] {
+            for (b, ch) in [(Btn::Home, '\u{E80F}'), (Btn::Back, '\u{E72B}'), (Btn::Again, '\u{E72C}')].into_iter().take(2 + v.shop as usize) {
                 self.knob(g, st, x + 28., y, b, ch);
                 x += 66.
             }
             x += 14.;
-            for n in 1..TABS.len() {
-                x += self.tab(g, st, v, n, x, y)
+            if v.shop {
+                // замок только у защищённой страницы: здесь платят
+                if !v.title.is_empty() && !v.title.starts_with("http://") {
+                    g.glyph('\u{E72E}', x + 12., y, 24., WHITE);
+                    x += 40.
+                }
+                g.text(&v.title, x, y, 27., 600, WHITE, 900., Al::L);
+            } else {
+                for n in 1..TABS.len() {
+                    x += self.tab(g, st, v, n, x, y)
+                }
             }
         }
         let mut q = e;
@@ -280,7 +293,7 @@ impl Guide {
             q -= 66.
         }
         let room = q - x - 60.;
-        if !v.home && room > 160. && !v.title.is_empty() {
+        if !v.home && !v.shop && room > 160. && !v.title.is_empty() {
             g.text(&v.title, q - 14., y, 19., 500, WHITE.a(0.55), room, Al::R);
         }
     }

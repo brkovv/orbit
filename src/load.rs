@@ -29,6 +29,8 @@ pub enum Src {
     Badge(u32, String),
     /// Картинка кубка
     Cup(PathBuf),
+    /// Картинка магазина Steam: адрес и наибольшая ширина
+    Net(String, u32),
 }
 pub struct Pic {
     pub key: String,
@@ -81,7 +83,7 @@ impl Loader {
     }
     pub fn ask(&mut self, key: &str, src: Src) {
         if self.asked.insert(key.into()) {
-            let q = if matches!(src, Src::Badge(..)) {
+            let q = if matches!(src, Src::Badge(..) | Src::Net(..)) {
                 &self.slow
             } else {
                 &self.fast
@@ -134,11 +136,78 @@ pub fn badge(app: u32, name: &str) -> Option<PathBuf> {
     let _ = fs::remove_file(tmp);
     None
 }
+/// Свой ли это адрес: картинки берутся только с серверов Steam и Epic
+fn trusted(url: &str) -> bool {
+    url.strip_prefix("https://").and_then(|s| s.split('/').next()).is_some_and(|h| (h.ends_with(".steamstatic.com") || h == "cdn1.epicgames.com") && h.bytes().all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c)))
+}
+/// Обложки, которых ещё нет на диске: файл и откуда его взять
+static LATER: Mutex<Option<std::collections::HashMap<PathBuf, String>>> = Mutex::new(None);
+pub fn later(p: PathBuf, url: &str) {
+    if trusted(url) {
+        LATER.lock().unwrap().get_or_insert_default().insert(p, url.into());
+    }
+}
+pub fn awaited(p: &Path) -> bool {
+    LATER.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(p))
+}
+fn await_file(p: &Path) {
+    if p.is_file() {
+        return;
+    }
+    let url = LATER.lock().unwrap().as_ref().and_then(|m| m.get(p).cloned());
+    if let (Some(u), Some(d)) = (url, p.parent()) {
+        if fs::create_dir_all(d).is_ok() {
+            bring(&u, p);
+        }
+    }
+}
+/// Скачивает картинку целиком или никак
+fn bring(url: &str, to: &Path) -> bool {
+    let tmp = to.with_extension(format!("{:?}.part", std::thread::current().id()).replace(['(', ')'], ""));
+    unsafe {
+        if URLDownloadToFileW(None, &HSTRING::from(url), &HSTRING::from(tmp.as_os_str()), 0, None).is_ok() {
+            let head = fs::read(&tmp).unwrap_or_default();
+            if (head.starts_with(&[0xff, 0xd8]) || head.starts_with(b"\x89PNG")) && fs::rename(&tmp, to).is_ok() {
+                return true;
+            }
+        }
+    }
+    let _ = fs::remove_file(tmp);
+    false
+}
+/// Картинка магазина: качается один раз, через две недели кэш её забывает
+fn net(url: &str) -> Option<PathBuf> {
+    if !trusted(url) {
+        return None;
+    }
+    let cache = dir().join("Shop");
+    // имя файла собирается из адреса без отметки времени
+    let h = url.split('?').next()?.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let p = cache.join(format!("{h:016x}.jpg"));
+    if p.is_file() {
+        return Some(p);
+    }
+    fs::create_dir_all(&cache).ok()?;
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        for f in fs::read_dir(&cache).into_iter().flatten().flatten() {
+            let old = f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 14 * 86400);
+            if old && f.path().extension().is_some_and(|e| e == "jpg" || e == "part") {
+                let _ = fs::remove_file(f.path());
+            }
+        }
+    });
+    bring(url, &p).then_some(p)
+}
 fn load(key: &str, src: &Src) -> Option<Pic> {
     let (px, w, h) = match src {
-        Src::File(p, max) => decode(p, *max)?,
+        Src::File(p, max) => {
+            await_file(p);
+            decode(p, *max)?
+        }
         Src::Badge(a, n) => decode(&badge(*a, n)?, 128)?,
         Src::Cup(p) => decode(p, 320)?,
+        Src::Net(u, max) => decode(&net(u)?, *max)?,
         Src::Icon(p) => {
             if p.extension().is_some_and(|e| e == "png") {
                 decode(p, 256)?
@@ -383,5 +452,19 @@ mod tests {
         let see = |t| rotate(px.clone(), 2, 2, t).0.iter().step_by(4).map(|c| *c as char).collect::<String>();
         assert_eq!([1, 6, 8, 3].map(see), ["ABCD", "CADB", "BDAC", "DCBA"]);
         assert_eq!(rotate(vec![0; 24], 3, 2, 6).1, 2);
+    }
+}
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+    #[test]
+    fn only_shop_pictures() {
+        assert!(trusted("https://shared.akamai.steamstatic.com/a.jpg?t=1") && trusted("https://cdn1.epicgames.com/a.jpg"));
+        for u in ["http://shared.steamstatic.com/a", "https://steamstatic.com.evil.org/a", "https://evil.org/x.steamstatic.com", "https://cdn1.epicgames.com.evil.org/a", "https://u@evil.org:1/.steamstatic.com", "https://cdn1.epicgames.com@evil.org/a", "file:///c:/a", ""] {
+            assert!(!trusted(u), "{u}")
+        }
+        let p = std::env::temp_dir().join("orbit-нет-такой.jpg");
+        later(p.clone(), "https://evil.org/a.jpg");
+        assert!(!awaited(&p), "чужие адреса не запоминаются")
     }
 }

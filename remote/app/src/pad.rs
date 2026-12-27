@@ -181,7 +181,8 @@ unsafe fn xinput(i: u32) -> Option<Pad> {
     let s: XINPUT_STATE = std::ptr::read_unaligned(b.as_ptr().cast());
     Some(xbox(&s.Gamepad, s.Gamepad.wButtons.0 & 0x400 != 0))
 }
-/// Create + Options открывает меню программы. Чтобы игра не увидела этих нажатий, Create придерживается на 0,15 с.
+/// Create + Options открывает меню программы, Create + треугольник забирает Orbit: он переводит геймпад на второй экран.
+/// Чтобы игра не увидела этих нажатий, Create придерживается на 0,15 с.
 pub static MENU: AtomicBool = AtomicBool::new(false);
 #[derive(Default)]
 struct Chord { from: Option<Instant>, used: bool, pulse: Option<Instant> }
@@ -191,12 +192,13 @@ impl Chord {
         if k & SHARE != 0 {
             let t = *self.from.get_or_insert(now);
             if k & OPTIONS != 0 && !self.used { self.used = true; MENU.store(true, Relaxed) }
-            if self.used { return o & !OPTIONS }
+            if k & TRIANGLE != 0 { self.used = true }
+            if self.used { return o & !(OPTIONS | TRIANGLE) }
             if now.duration_since(t) > Duration::from_millis(150) { o |= SHARE }
         } else {
             // короткое нажатие отдаём игре после отпускания
             if let Some(t) = self.from.take() { if !self.used && now.duration_since(t) <= Duration::from_millis(150) { self.pulse = Some(now) } }
-            if self.used { if k & OPTIONS != 0 { return o & !OPTIONS } self.used = false }
+            if self.used { if k & (OPTIONS | TRIANGLE) != 0 { return o & !(OPTIONS | TRIANGLE) } self.used = false }
             if self.pulse.is_some_and(|p| now.duration_since(p) < Duration::from_millis(60)) { o |= SHARE } else { self.pulse = None }
         }
         o
@@ -274,6 +276,9 @@ mod tests {
         assert_eq!((c.pass(SHARE, at(400)), c.pass(SHARE, at(560))), (0, SHARE)); // долгое Create
         c.pass(0, at(600));
         assert_eq!((c.pass(SHARE, at(700)), c.pass(0, at(750)), c.pass(0, at(900))), (0, SHARE, 0)); // короткое
+        // Create + треугольник — переход на второй экран, консоль его не видит
+        assert_eq!((c.pass(SHARE, at(1000)), c.pass(SHARE | TRIANGLE, at(1200)), c.pass(TRIANGLE, at(1250)), c.pass(0, at(1300)), c.pass(TRIANGLE, at(1400))), (0, 0, 0, 0, TRIANGLE));
+        assert!(!MENU.swap(false, Relaxed));
     }
     #[test]
     fn dualsense_report() {

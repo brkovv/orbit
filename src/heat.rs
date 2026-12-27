@@ -191,7 +191,7 @@ pub fn reason(n: u32) -> &'static str {
     }
 }
 
-unsafe fn root() -> Result<(ITaskService, ITaskFolder)> {
+pub unsafe fn root() -> Result<(ITaskService, ITaskFolder)> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_ALL)?;
     let e = VARIANT::default();
@@ -214,7 +214,7 @@ fn home() -> Option<PathBuf> {
         Some(PathBuf::from(s?).join("Orbit"))
     }
 }
-unsafe fn sid() -> Option<String> {
+pub unsafe fn sid() -> Option<String> {
     let mut t = HANDLE::default();
     OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
     let mut b = [0u64; 32];

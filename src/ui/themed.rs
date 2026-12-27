@@ -140,7 +140,7 @@ impl Ui {
         g.pop()
     }
     /// Заголовок страницы и сведения справа
-    fn headline(&mut self, g: &mut G, s: &str, right: &str) {
+    pub(super) fn headline(&mut self, g: &mut G, s: &str, right: &str) {
         let p = self.pal();
         match self.style() {
             Deck => {
@@ -168,7 +168,7 @@ impl Ui {
         }
     }
     /// Ряд разделов. Выделение едет вместе с v, hot — на этом ряду стоит выбор.
-    fn tabs(&mut self, g: &mut G, names: &[String], v: f32, x: f32, y: f32, hot: bool, live: bool, act: &dyn Fn(usize) -> Act) {
+    pub(super) fn tabs(&mut self, g: &mut G, names: &[String], v: f32, x: f32, y: f32, hot: bool, live: bool, act: &dyn Fn(usize) -> Act) {
         let (s, p, all) = (self.style(), self.pal(), names.len() as f32);
         let (size, pad, gap) = match s {
             Xbox => (31., 0., 44.),
@@ -220,7 +220,7 @@ impl Ui {
         }
     }
     /// Мягко мерцающая подсветка строки вместо рамки
-    fn beam(&self, g: &mut G, c: R) {
+    pub(super) fn beam(&self, g: &mut G, c: R) {
         let k = 0.8 + 0.2 * (self.drift * 3.).sin();
         if self.style() == Two {
             let x = c.x + 60.;
@@ -342,7 +342,7 @@ impl Ui {
         }
     }
     /// Полоса прокрутки у правого края списка
-    fn rail_bar(&self, g: &mut G, b: R, sy: f32, max: f32) {
+    pub(super) fn rail_bar(&self, g: &mut G, b: R, sy: f32, max: f32) {
         if max > 0. {
             let t = b.h * b.h / (b.h + max);
             let c = if self.style() == Xbox { C(0x8a9293, 1.) } else { self.pal().fg.a(0.35) };
@@ -877,7 +877,7 @@ impl Ui {
         g.pop()
     }
     /// Как страница появляется
-    fn enter(&self, g: &mut G, a: f32) {
+    pub(super) fn enter(&self, g: &mut G, a: f32) {
         match self.style() {
             Xbox => g.push(1., 0., 0., 260. * (1. - a), 0., a),
             Three => g.push(1., 0., 0., 60. * (1. - a), 0., a),

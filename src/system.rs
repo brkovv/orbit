@@ -181,7 +181,7 @@ pub unsafe fn open_with(h: HWND, id: &str, more: &str) -> bool {
     };
     let arg = if cmd == "explorer.exe" {
         id
-    } else if id.to_ascii_lowercase().ends_with("steam.exe") {
+    } else if id.to_ascii_lowercase().ends_with("steam.exe") && more.is_empty() {
         "-bigpicture"
     } else {
         more
@@ -461,6 +461,8 @@ fn needed(path: &str) -> bool {
         "steam", "epic games", "epicgames", "rockstar", "ubisoft", "electronic arts", "ea desktop", "origin", "gog galaxy", "battle.net",
         "riot", "vanguard", "faceit", "easyanticheat", "battleye", "xboxgames", "gamingservices", "minecraft",
         "msedgewebview2", "\\windowsapps\\microsoft.", "\\driverstore\\", "wallpaper_engine",
+        // WinRust вместо проводника Windows и ввод с геймпадов Xbox
+        "\\rust-explorer\\", "\\topbar\\", "\\rs-search\\", "\\winrust\\", "gameinput", "xboxservice",
     ]
     .iter()
     .any(|k| path.contains(k))

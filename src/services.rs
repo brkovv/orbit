@@ -595,7 +595,8 @@ mod tests {
         for i in &v {
             println!("{:?}\t{}\t{}\t{}", i.class, i.raw.id, i.raw.path, hint(&i.raw.id, &i.raw.path));
         }
-        assert!(v.iter().any(|i| i.raw.id == "S:DiagTrack" && i.class == Class::System));
+        // остановленную вручную службу список не показывает, поэтому проверяется только её класс
+        assert!(!v.is_empty() && v.iter().filter(|i| i.raw.id == "S:DiagTrack").all(|i| i.class == Class::System));
         // защита, обновления, сеть, звук, печать и ввод не попадают в список ни под каким видом
         for id in ["WinDefend", "wuauserv", "Dhcp", "Dnscache", "Audiosrv", "BFE", "mpssvc", "Spooler", "bthserv", "TextInputManagementService", "WlanSvc", "EventLog", "Schedule"] {
             assert!(spare(&format!("S:{id}")).is_none() && !v.iter().any(|i| i.raw.id == format!("S:{id}")), "{id}");

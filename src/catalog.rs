@@ -143,6 +143,10 @@ pub struct Prefs {
     pub light: bool,
     /// Движение на втором экране: 0 всегда, 1 только в меню, 2 нет
     pub motion: usize,
+    /// Тачпад DualSense двигает курсор: 0 нет, 1 везде, кроме игр, 2 и в играх
+    pub glass: usize,
+    /// «Только Orbit»: окна лаунчеров и чужих программ не выходят поверх
+    pub solo: bool,
 }
 /// Папки библиотеки: место в списке — номер бита в Prefs::shelves
 pub const SHELF: [&str; 3] = ["Прохожу", "С друзьями", "Пройдено"];
@@ -201,6 +205,8 @@ impl Default for Prefs {
             dust: 1,
             light: true,
             motion: 0,
+            glass: 1,
+            solo: false,
         }
     }
 }
@@ -275,6 +281,10 @@ impl Prefs {
         if let Some(x) = self.profiles.get(id) {
             p.mode = x.mode.unwrap_or(p.mode).min(2);
             p.awake.extend(x.awake.iter().cloned())
+        }
+        // музыку из Orbit можно включить и посреди игры
+        if crate::spotify::linked() {
+            p.awake.push("spotify".into())
         }
         p
     }
@@ -354,7 +364,7 @@ fn val(s: &str, key: &str) -> String {
 fn low_dir(p: &Path) -> String {
     p.to_string_lossy().replace('/', "\\").replace("\\\\", "\\").trim_end_matches('\\').to_lowercase() + "\\"
 }
-fn entry(name: &str, source: &str, id: String, game: bool) -> Entry {
+pub fn entry(name: &str, source: &str, id: String, game: bool) -> Entry {
     Entry {
         name: name.into(),
         source: source.into(),
@@ -399,6 +409,11 @@ fn steam_art(t: &mut Entry, cache: &Path, id: &str) {
 }
 /// Купленные в Steam игры, которых нет на диске
 pub fn absent() -> Vec<Entry> {
+    let mut v = steam_absent();
+    v.extend(crate::epic::absent());
+    v
+}
+fn steam_absent() -> Vec<Entry> {
     let (Some(root), Some(s)) = (steam_root(), crate::steam::Steam::open()) else { return vec![] };
     let have: HashSet<u32> = steam_libs()
         .iter()
@@ -502,6 +517,7 @@ pub fn scan(pref: &Prefs) -> Vec<Entry> {
             let id = get("AppName");
             let folder = PathBuf::from(get("InstallLocation"));
             if !folder.is_dir()
+                || v["bIsIncompleteInstall"].as_bool() == Some(true)
                 || id.is_empty()
                 || !id
                     .bytes()

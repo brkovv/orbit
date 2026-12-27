@@ -89,6 +89,23 @@ pub fn alive() {
 fn start(p: &Path) -> io::Result<Child> {
     Command::new(p).spawn()
 }
+/// С таким кодом Orbit просит своего сторожа открыть уже обновлённую программу
+pub const AGAIN: u32 = 75;
+/// Вместо рабочего стола новую версию запускает сторож: отметка снимется, когда она проработает
+pub fn hand_over() {
+    let _ = fs::create_dir_all(crate::catalog::dir());
+    let _ = fs::write(flag(), NOW);
+}
+/// Новая версия не ужилась: возвращаем прежнюю. false — обновления только что не было
+pub fn undo() -> bool {
+    if !flag().exists() {
+        return false;
+    }
+    alive();
+    let h = home();
+    let h = if h.ends_with(OLD) { h.parent().unwrap().to_path_buf() } else { h };
+    swap(&h, &h.join(OLD).join(EXE)).is_ok()
+}
 /// Запускает новую версию и ждёт, пока она проработает. Если нет — возвращает прежнюю.
 pub fn guard() {
     let h = home();

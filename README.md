@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/img/banner.svg" alt="Orbit. Ваш компьютер. Теперь консоль." width="100%"></p>
 
-<p align="center">Игры, программы и достижения с дивана и с геймпада.<br>Один файл на 5,5 МБ, целиком на Rust.</p>
+<p align="center">Игры, программы и достижения с дивана и с геймпада.<br>Один файл на 6 МБ, целиком на Rust.</p>
 
 <p align="center">
   <a href="../../releases/latest"><img src="docs/img/btn-get.svg" alt="Скачать для Windows" height="46"></a>&nbsp;
@@ -69,6 +69,10 @@ Create + треугольник (View + Y) переводит геймпад н�
 
 <table>
   <tr><td width="24%"><b>Библиотека</b></td><td>Steam, Epic, GOG, EA, Ubisoft, Battle.net, Xbox</td></tr>
+  <tr><td width="24%"><b>Магазин Steam</b></td><td>Скидки, поиск, цены и установка игр без окон Steam</td></tr>
+  <tr><td><b>Epic Games</b></td><td>Магазин и бесплатные игры недели на сайте Epic внутри Orbit, установка через его лаунчер</td></tr>
+  <tr><td><b>Spotify</b></td><td>Поиск, плейлисты и управление музыкой. Нужны Premium и свой Client ID</td></tr>
+  <tr><td><b>Тачпад DualSense</b></td><td>Работает как мышь в меню и на рабочем столе</td></tr>
   <tr><td width="24%"><b>Эмуляторы</b></td><td>DuckStation, PCSX2, RPCS3, shadPS4, Switch</td></tr>
   <tr><td width="24%"><b>Второй экран</b></td><td>Игра, ближайшие достижения, музыка и нагрузка компьютера</td></tr>
   <tr><td width="24%"><b>Меньше лишнего</b></td><td>Во время игры фоновые программы приостанавливаются</td></tr>
@@ -101,4 +105,4 @@ bash build.sh test
 
 Список лицензий лежит в [THIRD_PARTY.md](THIRD_PARTY.md). Orbit Play — отдельная программа под [AGPL-3.0](remote/app/LICENSE).
 
-Orbit не связан с Sony, Microsoft, Nintendo и Valve и не одобрен ими. Их логотипов, звуков и шрифтов в проекте нет. Названия и обложки игр в трейлере принадлежат правообладателям.
+Orbit не связан с Sony, Microsoft, Nintendo, Valve, Epic Games и Spotify и не одобрен ими. Их логотипов, звуков и шрифтов в проекте нет. Названия и обложки игр в трейлере принадлежат правообладателям.
